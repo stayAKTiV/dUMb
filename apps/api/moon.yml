@@ -4,19 +4,29 @@ language: 'typescript'
 layer: 'application'
 
 tasks:
+  install:
+    command: 'bun install'
+    inputs:
+      - 'package.json'
+      - 'bun.lock'
+    options:
+      cache: false
+
   dev:
     command: 'bun run dev'
+    deps:
+      - '~:install'
     options:
       runInCI: false  # dev server: skipped in CI, never cached
 
   build:
     command: 'bun run build'
+    deps:
+      - '~:install'
     inputs:
       - 'src/**/*'
       - 'wrangler.jsonc'
       - 'package.json'
-    outputs:
-      - 'dist'
 
   deploy:
     command: 'bun run deploy'
