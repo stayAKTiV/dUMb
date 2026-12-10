@@ -3,3 +3,7 @@
 moon = "2.3.3"
 bun  = "1.3.11"
 rust = "1.97.0"
+# wrangler (used by apps/api) requires Node >= 22.12.0. Without this pin the
+# `wrangler` bin runs under whatever system Node is present and api:build
+# fails on older ones.
+node = "22.20.0"
