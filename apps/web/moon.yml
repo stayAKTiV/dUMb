@@ -46,3 +46,5 @@ tasks:
     command: 'bun run deploy'
     deps:
       - '~:build'
+    options:
+      runInCI: false  # deploying is deliberate, never a CI side effect
