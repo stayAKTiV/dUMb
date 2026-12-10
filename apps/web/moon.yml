@@ -8,7 +8,6 @@ tasks:
     command: 'bun install'
     inputs:
       - 'package.json'
-      - 'bun.lock'
     options:
       cache: false
 
