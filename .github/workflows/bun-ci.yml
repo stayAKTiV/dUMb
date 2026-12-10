@@ -27,6 +27,38 @@ jobs:
         with:
           fetch-depth: 0
 
+      # apps/desktop links GPUI, which pulls in X11/XCB, Wayland, xkbcommon,
+      # fontconfig/freetype, Vulkan/EGL/GL, ALSA and zstd. The ubuntu-latest
+      # image has the runtime libraries but none of the -dev headers or
+      # pkg-config files, so `cargo build` fails at link time without these.
+      - name: Install Linux system libraries (GPUI)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            clang \
+            libclang-dev \
+            cmake \
+            libssl-dev \
+            libzstd-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libegl1-mesa-dev \
+            libgl1-mesa-dev \
+            libvulkan-dev \
+            libasound2-dev
+
       - name: Setup toolchain
         uses: moonrepo/setup-toolchain@v0
         with:
