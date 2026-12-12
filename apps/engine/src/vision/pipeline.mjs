@@ -98,20 +98,22 @@ export async function detectPeopleInSource({ sourcePath, duration, sourceWidth, 
   if (!Number.isFinite(duration) || duration <= 0) throw new Error('Source duration must be positive to sample frames');
   if (!Number.isInteger(sourceWidth) || !Number.isInteger(sourceHeight)) throw new Error('Source dimensions are required');
   const opts = options ?? visionOptions();
-  const runtime = await getVisionRuntime(opts);
+  const runtime = opts.runtime ?? await getVisionRuntime(opts);
   onProgress({ stage: 'ANALYSING', progress: 12, message: 'Vision model runtime is ready; decoding sampled frames.' });
   const sampleFps = Math.min(opts.sampleFps, Math.max(0.1, opts.maxFrames / Math.max(1, duration)));
   const inputWidth = opts.inputWidth;
   const inputHeight = evenFrameHeight(inputWidth, sourceWidth, sourceHeight);
   const layout = { start: 0, duration, fps: sampleFps, width: inputWidth, height: inputHeight };
+  const frameStream = opts.frameSource ? opts.frameSource({ fps: sampleFps, width: inputWidth, height: inputHeight, start: 0, duration }) : decodeRgbFrames(sourcePath, layout, { signal });
+  const detectFrame = opts.detectFrame ?? ((buffer) => detectVisionFrame(runtime, buffer, inputWidth, inputHeight));
   const tracker = new MultiPersonTracker({ maxMissedFrames: opts.maxMissedFrames });
   const frames = [];
   const subjectStats = new Map();
   const expectedFrames = Math.max(1, Math.round(duration * sampleFps));
   let index = 0;
-  for await (const rawFrame of decodeRgbFrames(sourcePath, layout, { signal })) {
+  for await (const rawFrame of frameStream) {
     const time = Math.min(duration, index / sampleFps);
-    const { persons, pose } = await detectVisionFrame(runtime, rawFrame, inputWidth, inputHeight);
+    const { persons, pose } = await detectFrame(rawFrame);
     const tracked = tracker.step(time, persons.map((person) => ({ box: person.box, confidence: person.confidence })));
     const people = [];
     for (const entry of tracked) {
@@ -176,13 +178,15 @@ export async function trackPerformerInWindow({ sourcePath, start, end, sourceWid
   if (!subject || typeof subject.id !== 'string' || !subject.meanBox) throw new Error('A detected subject with a reference box is required for automatic tracking');
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) throw new Error('Clip window must have a positive duration');
   const opts = options ?? visionOptions();
-  const runtime = await getVisionRuntime(opts);
+  const runtime = opts.runtime ?? await getVisionRuntime(opts);
   onProgress({ stage: 'ANALYSING', progress: 10, message: 'Vision model runtime is ready; decoding the clip window.' });
   const duration = end - start;
   const fps = opts.trackFps;
   const inputWidth = opts.inputWidth;
   const inputHeight = evenFrameHeight(inputWidth, sourceWidth, sourceHeight);
   const layout = { start, duration, fps, width: inputWidth, height: inputHeight };
+  const frameStream = opts.frameSource ? opts.frameSource({ fps, width: inputWidth, height: inputHeight, start, duration }) : decodeRgbFrames(sourcePath, layout, { signal });
+  const detectFrame = opts.detectFrame ?? ((buffer) => detectVisionFrame(runtime, buffer, inputWidth, inputHeight));
   const tracker = new MultiPersonTracker({ maxMissedFrames: opts.maxMissedFrames });
   const seedBox = validateNormalizedBox(subject.meanBox, 'Selected subject reference box');
   const keyframes = [];
@@ -196,9 +200,9 @@ export async function trackPerformerInWindow({ sourcePath, start, end, sourceWid
   let lostAnnounced = false;
   const expectedFrames = Math.max(1, Math.round(duration * fps));
   let index = 0;
-  for await (const rawFrame of decodeRgbFrames(sourcePath, layout, { signal })) {
+  for await (const rawFrame of frameStream) {
     const time = Math.min(end, start + index / fps);
-    const { persons, pose } = await detectVisionFrame(runtime, rawFrame, inputWidth, inputHeight);
+    const { persons, pose } = await detectFrame(rawFrame);
     const tracked = tracker.step(time, persons.map((person) => ({ box: person.box, confidence: person.confidence })));
     if (lockedId === null) {
       const nearest = tracked.filter((entry) => entry.state !== 'LOST')

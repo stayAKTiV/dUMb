@@ -273,7 +273,8 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
           detectedAt: vision.detectedAt,
         };
       });
-      await setProgress(job.id, 'DETECTING_SUBJECTS', 100, 'Detected ' + vision.subjects.length + ' person(s) across ' + vision.frames.length + ' sampled frames; select a performer to track.');
+      await setProgress(job.id, 'GENERATING_CANDIDATES', 96, 'People detection complete; saving detected subjects.');
+      await setProgress(job.id, 'READY_FOR_REVIEW', 100, 'Detected ' + vision.subjects.length + ' person(s) across ' + vision.frames.length + ' sampled frames; select a performer to track.');
       await store.mutateJob(job.id, (record) => {
         record.completedAt = new Date().toISOString();
         record.result = { subjectCount: vision.subjects.length, frameCount: vision.frames.length, subjects: vision.subjects.map((subject) => ({ id: subject.id, label: subject.label, meanConfidence: subject.meanConfidence, firstSeen: subject.firstSeen, lastSeen: subject.lastSeen })) };
