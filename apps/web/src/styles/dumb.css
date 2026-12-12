@@ -371,3 +371,50 @@ h1, h2, h3, p { margin-top: 0; }
   .vision-subject-name { font-size: 10px; }
   .vision-track-status { gap: 7px; }
 }
+
+/* Podcast audio mastering (Build 03) */
+.audio-panel { margin-top: 18px; }
+.audio-mastering { display: flex; flex-direction: column; gap: 12px; padding: 13px; }
+.audio-note { font-size: 10px; line-height: 1.55; color: var(--d-muted); }
+.audio-controls { display: flex; align-items: flex-end; gap: 9px; flex-wrap: wrap; }
+.audio-profile { display: flex; flex-direction: column; gap: 5px; flex: 1 1 200px; }
+.audio-profile label { font-size: 7px; letter-spacing: 0.14em; color: var(--d-muted); font-family: var(--d-mono); }
+.audio-profile select { min-height: 38px; background: #10150f; color: var(--d-ink); border: 1px solid var(--d-border); border-radius: 6px; padding: 0 9px; font-family: var(--d-mono); font-size: 10px; }
+.audio-controls .button-primary { flex: 0 0 auto; }
+.audio-status { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 9px; border: 1px solid var(--d-border); border-radius: 8px; padding: 10px 11px; font-family: var(--d-mono); }
+.audio-status-error { border-color: rgba(224, 116, 106, 0.5); }
+.audio-status-head { display: flex; align-items: center; gap: 7px; font-size: 8px; letter-spacing: 0.1em; text-transform: uppercase; }
+.audio-status-message { grid-column: 1 / -1; font-size: 9px; color: var(--d-muted); }
+.audio-latest { display: flex; flex-direction: column; gap: 10px; border: 1px solid rgba(130, 216, 165, 0.35); border-radius: 8px; padding: 11px; }
+.audio-latest-head { display: flex; justify-content: space-between; align-items: baseline; gap: 9px; }
+.audio-latest-head strong { font-size: 10px; letter-spacing: 0.1em; color: var(--d-mint); font-family: var(--d-mono); }
+.audio-latest-head span { font-size: 8px; color: var(--d-muted); }
+.audio-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.audio-metrics div { display: flex; flex-direction: column; gap: 2px; }
+.audio-metrics span { font-size: 6.5px; letter-spacing: 0.12em; color: var(--d-muted); font-family: var(--d-mono); }
+.audio-metrics strong { font-size: 11px; font-family: var(--d-mono); }
+.audio-downloads { display: flex; gap: 8px; flex-wrap: wrap; }
+.audio-download { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 12px; font-size: 8px; letter-spacing: 0.12em; }
+.audio-history { display: flex; flex-direction: column; gap: 8px; }
+.audio-history-list { display: flex; flex-direction: column; }
+.audio-history-row { display: flex; align-items: center; gap: 9px; padding: 8px 2px; border-bottom: 1px solid var(--d-border); }
+.audio-history-row:last-child { border-bottom: 0; }
+.audio-history-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.audio-history-main strong { font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audio-history-main span { font-size: 8px; color: var(--d-muted); font-family: var(--d-mono); }
+.audio-history-links { display: flex; gap: 8px; flex: 0 0 auto; }
+.audio-history-links a { color: var(--d-acid); font-size: 8px; letter-spacing: 0.1em; text-decoration: none; font-family: var(--d-mono); }
+.audio-history-links a:hover { text-decoration: underline; }
+.audio-empty { font-size: 10px; color: var(--d-muted); line-height: 1.5; }
+@media (max-width: 600px) {
+  .audio-controls .button-primary { flex: 1 1 100%; min-height: 40px; }
+  .audio-profile select { min-height: 40px; font-size: 11px; }
+  .audio-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .audio-metrics span, .audio-note, .audio-history-main span, .audio-status-message { font-size: 9px; }
+  .audio-metrics strong { font-size: 12px; }
+  .audio-download, .audio-history-links a { font-size: 9px; }
+  .audio-status { grid-template-columns: auto 35px auto; }
+  .audio-status .job-track { grid-column: 1 / -1; grid-row: 2; }
+  .audio-status-message { grid-column: 1 / -1; grid-row: 3; }
+  .audio-status .text-button { grid-column: 3; grid-row: 1; }
+}
