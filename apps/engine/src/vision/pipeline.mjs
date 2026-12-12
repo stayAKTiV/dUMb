@@ -106,7 +106,7 @@ export async function detectPeopleInSource({ sourcePath, duration, sourceWidth, 
   const layout = { start: 0, duration, fps: sampleFps, width: inputWidth, height: inputHeight };
   const frameStream = opts.frameSource ? opts.frameSource({ fps: sampleFps, width: inputWidth, height: inputHeight, start: 0, duration }) : decodeRgbFrames(sourcePath, layout, { signal });
   const detectFrame = opts.detectFrame ?? ((buffer) => detectVisionFrame(runtime, buffer, inputWidth, inputHeight));
-  const tracker = new MultiPersonTracker({ maxMissedFrames: opts.maxMissedFrames });
+  const tracker = new MultiPersonTracker(opts.maxMissedFrames === undefined ? {} : { maxMissedFrames: opts.maxMissedFrames });
   const frames = [];
   const subjectStats = new Map();
   const expectedFrames = Math.max(1, Math.round(duration * sampleFps));
@@ -187,7 +187,7 @@ export async function trackPerformerInWindow({ sourcePath, start, end, sourceWid
   const layout = { start, duration, fps, width: inputWidth, height: inputHeight };
   const frameStream = opts.frameSource ? opts.frameSource({ fps, width: inputWidth, height: inputHeight, start, duration }) : decodeRgbFrames(sourcePath, layout, { signal });
   const detectFrame = opts.detectFrame ?? ((buffer) => detectVisionFrame(runtime, buffer, inputWidth, inputHeight));
-  const tracker = new MultiPersonTracker({ maxMissedFrames: opts.maxMissedFrames });
+  const tracker = new MultiPersonTracker(opts.maxMissedFrames === undefined ? {} : { maxMissedFrames: opts.maxMissedFrames });
   const seedBox = validateNormalizedBox(subject.meanBox, 'Selected subject reference box');
   const keyframes = [];
   const warnings = [];
