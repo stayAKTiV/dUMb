@@ -76,3 +76,9 @@ Want your logo here? Reach out at [sponsor@opencut.app](mailto:sponsor@opencut.a
 ## License
 
 [MIT](LICENSE)
+
+## dUMb Intelligent Clipping Engine
+
+This feature branch adds a separate local-first clipping runtime. It uses the system FFmpeg and FFprobe executables, stores projects on the operator’s machine, and exposes the React project workspace and Clip Studio through the local API.
+
+Start `moon run engine:dev` and `moon run web:dev` in separate terminals. See [the engine setup, workflow, tests and limitations](apps/engine/README.md). The real-browser synthetic-footage demonstration is captured in [the demo screenshot](demo/dumb-clipping-e2e.png).
