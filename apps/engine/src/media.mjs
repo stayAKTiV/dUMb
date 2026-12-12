@@ -115,7 +115,7 @@ export async function probeMedia(filePath) {
   return validateMetadata(metadata);
 }
 
-async function* readChunks(command, args, { timeoutMs = 10 * 60_000, signal } = {}) {
+export async function* readChunks(command, args, { timeoutMs = 10 * 60_000, signal } = {}) {
   const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, signal });
   let stderr = Buffer.alloc(0);
   child.stderr.on('data', (chunk) => { stderr = tail(stderr, chunk); });
@@ -229,7 +229,7 @@ export async function analyzeMedia(filePath, metadata, { onProgress = () => {}, 
     const audioFrame = audio.levels[Math.round(frame.time)];
     return { time: frame.time, motion: frame.motion, sceneChange: visual.sceneChanges[index], audio: audioFrame?.value ?? 0 };
   });
-  const warnings = [audio.warning, 'Visual subject detection is not automatic in this runtime. Mark a target region in Clip Studio to run the real template tracker. Speech, laughter, applause, and semantic events are not classified.'].filter(Boolean);
+  const warnings = [audio.warning, 'Automatic people detection is available through the vision pipeline when its model runtime is installed; otherwise mark a target region in Clip Studio to run the template tracker. Speech, laughter, applause, and semantic events are not classified.'].filter(Boolean);
   return { signals, warnings, sampledFrames: visual.frames.length, audioSamples: audio.levels.length, analyzedAt: new Date().toISOString() };
 }
 
