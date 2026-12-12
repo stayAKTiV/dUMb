@@ -1,0 +1,79 @@
+# dUMb Intelligent Clipping Engine (local runtime)
+
+This package is an isolated, loopback-only processing service for the dUMb clipping workflow. It keeps source media and render work on the operator’s machine instead of sending large files to the Cloudflare Worker. Project data and job state are stored as an atomically replaced JSON document; source, poster and validated export files are stored separately beneath the configured data directory.
+
+The service uses the system `ffprobe` and `ffmpeg` executables as child processes (arguments are passed without a shell). It does not download media, send it to a paid API, publish clips, or bundle a second FFmpeg installation. Keep the repository’s existing FFmpeg setup and its notices unchanged. The existing pinned FFmpeg 8.1.3 build manifest describes LGPL-2.1-or-later shared libraries only, with FFmpeg programs and filters disabled; it is not an ffmpeg CLI. This runtime therefore requires a locally installed `ffmpeg` and `ffprobe` on `PATH`. The integration test checks the local binaries and skips only when they are absent.
+
+## Requirements and supported media
+
+- Node.js 22.12 or newer.
+- `ffmpeg` and `ffprobe` installed and discoverable on `PATH`.
+- Input must contain a decodable video stream with positive duration and dimensions. A filename extension or browser MIME type is not accepted as proof of format; FFprobe validates the uploaded content.
+- Supported input codecs/containers depend on the locally installed FFmpeg build. MP4/H.264/AAC is the recommended baseline. Audio is optional; audio-less files are ingested and clearly reported.
+- Output is MP4/H.264/AAC (AAC is included when the source has audio) at 1080×1920 (9:16), 1080×1080 (1:1), or 1920×1080 (16:9). Small crop regions may be upscaled; the crop planner emits resolution warnings.
+
+## Start the service
+
+From the repository root:
+
+```sh
+moon run engine:dev
+```
+
+Or directly:
+
+```sh
+cd apps/engine
+node src/cli.mjs
+```
+
+The default address is `http://127.0.0.1:8788`. The service refuses to bind to a non-loopback address. Set `DUMB_ENGINE_PORT` to change the port, `DUMB_ENGINE_DATA_DIR` to select a data directory (default `~/.dumb/intelligent-clipping`), and `DUMB_ENGINE_MAX_UPLOAD_BYTES` to adjust the upload limit (default 20 GiB). The API allows browser origins `http://localhost:5173` and `http://127.0.0.1:5173` by default; other origins should be deliberately added to the configured allow-list in the embedding app.
+
+## Processing workflow
+
+The JSON API is served under `/api`:
+
+1. `POST /api/projects` with `{ "name": "Wildlife review", "profile": "wildlife" }` creates a durable project. The supported configurable profiles are `wildlife`, `comedy`, `animation`, `action`, `anime`, `boxing`, `biography`, `horror_tv`, `horror_film`, and `football`.
+2. `POST /api/projects/:projectId/sources` streams the raw request body to disk. Set `X-File-Name` to the original filename. The server creates a unique managed filename and obtains actual stream metadata using FFprobe.
+3. `POST /api/sources/:sourceId/analyze` queues a persistent job. Poll `GET /api/jobs/:jobId`. Analysis decodes one scaled grayscale video sample per second, measures frame-to-frame visual difference and sustained scene changes, extracts mono audio and measures one-second RMS energy, then generates non-overlapping explainable candidates using the selected profile’s configurable signal weights.
+4. `POST /api/candidates/:candidateId/track` with a normalized `region` (`x`, `y`, `width`, `height` in the source frame), a `seedTime` at the candidate start, and an `aspect` runs real FFmpeg frame decoding plus grayscale template matching at 2 fps. The result includes bounding boxes and match confidence. This is an operator-selected template tracker, not an automatic object detector, re-identification model, or pose estimator; it can drift on occlusion, large scale changes, rotation, or visually repetitive footage.
+5. `PATCH /api/candidates/:candidateId` stores changed boundaries, review state and internal notes. The operator must explicitly approve before `POST /api/candidates/:candidateId/render` queues a render. Rendering requires a saved tracked crop plan for the requested ratio.
+6. The render job exposes FFmpeg timestamp-based progress. Before the export is recorded as complete, FFprobe checks dimensions, duration and required audio; FFmpeg fully decodes the output to validate readability. `GET /api/exports` lists validated files and `/api/exports/:exportId/file` supports byte ranges.
+7. `PATCH /api/projects/:projectId/rights` stores rights status and provenance metadata. Rights do not become valid through analysis or rendering; unknown/restricted and fair-use/fair-dealing-review items remain explicit human-review concerns. The engine has no publishing feature.
+
+Example command-line project creation and ingestion:
+
+```sh
+curl -sS -X POST http://127.0.0.1:8788/api/projects \
+  -H 'content-type: application/json' \
+  -d '{"name":"My source review","profile":"biography"}'
+
+curl -sS -X POST 'http://127.0.0.1:8788/api/projects/PROJECT_UUID/sources' \
+  -H 'content-type: video/mp4' -H 'x-file-name: source.mp4' \
+  --data-binary @source.mp4
+```
+
+The project ID and source ID are the UUID values returned in the JSON responses. The source video is available for preview through the returned `mediaUrl`.
+
+## Analysis limits and extension points
+
+The first verified runtime deliberately does not claim semantic understanding. It identifies measurable frame differences, persistent scene transitions, audio energy, profile-weighted candidate scores, and an operator-marked visual template. It does **not** classify speech, laughter, applause, speakers, animals, action events, ball possession, character identity or virality. No computer-vision, speech or externally hosted model weights are installed or implicitly downloaded. Adapter interfaces can be added later after verifying model licenses, distribution terms, package size and CPU requirements.
+
+The profile weights are configuration in `src/core.mjs`; they change how measurable signals are scored, not which events the engine claims to recognize. The crop planner generates fixed-size aspect-correct crops and smooths timestamped tracked positions with movement limits and confidence/resolution warnings. Current tracking provides one selected grayscale patch, not full-body pose-aware identity continuity or multi-subject group composition. Export is technically distinct from rights/publication permission.
+
+## Tests
+
+```sh
+cd apps/engine
+node --test
+```
+
+The unit tests cover profile weights, metadata constraints, boundary/scoring logic, state transitions, crop geometry, confidence warnings and actual template matching. The FFmpeg integration test generates synthetic black-and-white moving-shape footage with a sine audio track, then exercises project creation, streaming ingestion, FFprobe, visual/audio analysis, candidate creation, tracking, three crop aspects, review, three real renders, output decoding/metadata validation, byte-range downloads and persistence after store reload. Its actual output dimensions are checked for all three ratios.
+
+## Current limitations
+
+- Project persistence is a local JSON store without user accounts, encryption-at-rest, multi-user locking or shared-project synchronization. Run only on a trusted local machine and back up the data directory.
+- The allowed-origin list, loopback binding and unique managed paths reduce local exposure but are not a substitute for an authenticated multi-user service.
+- The React project/editor route must be connected to this API before the full operator workflow is available through the application UI.
+- Heavy work runs as local child processes. Cancellation is available by job ID, but forcibly stopped FFmpeg tasks may leave partial files for later cleanup.
+- Variable frame-rate media is probed and flagged; exact boundary behavior depends on FFmpeg’s decoder/timestamps. Proxy time mapping and alternate-output batch queueing are future work.

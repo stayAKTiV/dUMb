@@ -1,0 +1,129 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createEngineServer, listenEngine } from '../src/server.mjs';
+import { JsonStore } from '../src/store.mjs';
+
+const ffmpegAvailable = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
+const ffprobeAvailable = spawnSync('ffprobe', ['-version'], { stdio: 'ignore' }).status === 0;
+
+test('real media pipeline: ingest, analyze, track, crop, review, render and validate all aspect ratios', { skip: !(ffmpegAvailable && ffprobeAvailable), timeout: 180_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dumb-engine-test-'));
+  const fixture = join(workspace, 'moving-subject.mp4');
+  const dataDir = join(workspace, 'state');
+  const { server, store } = await createEngineServer({ dataDir, maxUploadBytes: 50 * 1024 * 1024 });
+  const address = await listenEngine(server, '127.0.0.1', 0);
+  const base = `http://127.0.0.1:${address.port}`;
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    await rm(workspace, { recursive: true, force: true });
+  });
+
+  const generated = spawnSync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=12:d=8',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=8',
+    '-vf', "drawbox=x='20+20*t':y=35:w=42:h=80:color=white:t=fill",
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', fixture,
+  ], { encoding: 'utf8', timeout: 30_000 });
+  assert.equal(generated.status, 0, `synthetic source generation failed: ${generated.stderr}`);
+
+  const api = async (path, options = {}) => {
+    const response = await fetch(`${base}${path}`, options);
+    const body = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null;
+    if (!response.ok) throw new Error(`${options.method ?? 'GET'} ${path}: ${response.status} ${body?.error ?? response.statusText}`);
+    return { response, body };
+  };
+  const waitForJob = async (jobId) => {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      const { body } = await api(`/api/jobs/${jobId}`);
+      if (['READY_FOR_REVIEW', 'EXPORTED', 'FAILED', 'CANCELLED'].includes(body.job.status)) {
+        assert.notEqual(body.job.status, 'FAILED', body.job.error ?? body.job.message);
+        assert.notEqual(body.job.status, 'CANCELLED');
+        return body.job;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+    throw new Error(`Timed out waiting for job ${jobId}`);
+  };
+
+  const { body: projectResponse } = await api('/api/projects', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Synthetic tracking fixture', profile: 'boxing' }),
+  });
+  const projectId = projectResponse.project.id;
+  assert.equal(projectResponse.project.profile, 'boxing');
+
+  const sourceBytes = await (await import('node:fs/promises')).readFile(fixture);
+  const { body: sourceResponse } = await api(`/api/projects/${projectId}/sources`, {
+    method: 'POST', headers: { 'content-type': 'video/mp4', 'x-file-name': 'moving-subject.mp4' }, body: sourceBytes,
+  });
+  const source = sourceResponse.source;
+  assert.equal(source.metadata.width, 320);
+  assert.equal(source.metadata.height, 180);
+  assert.equal(source.metadata.videoCodec, 'h264');
+  assert.equal(source.metadata.hasAudio, true);
+  assert.equal(source.filePath, undefined, 'internal local paths must not be disclosed by the API');
+  assert.ok(source.metadata.duration >= 7.9 && source.metadata.duration <= 8.1);
+
+  const { response: rangeResponse } = await api(source.mediaUrl, { headers: { range: 'bytes=0-63' } });
+  assert.equal(rangeResponse.status, 206);
+  assert.equal((await rangeResponse.arrayBuffer()).byteLength, 64);
+
+  const { body: analysisQueued } = await api(`/api/sources/${source.id}/analyze`, { method: 'POST' });
+  const analysisJob = await waitForJob(analysisQueued.job.id);
+  assert.equal(analysisJob.status, 'READY_FOR_REVIEW');
+  let persisted = await store.getProject(projectId);
+  let candidate = persisted.sources[0].candidates[0];
+  assert.ok(candidate, 'analysis must create a candidate from sampled source signals');
+  assert.ok(candidate.scoreBreakdown.subjectActivity >= 0);
+  assert.ok(persisted.sources[0].analysis.sampledFrames >= 2);
+  assert.ok(persisted.sources[0].analysis.audioSamples >= 2);
+
+  // Shorten the synthetic test segment to keep this end-to-end check quick.
+  const candidateId = candidate.id;
+  await api(`/api/candidates/${candidateId}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ start: 0, end: 2, reviewStatus: 'APPROVED', notes: 'Synthetic moving rectangle test' }),
+  });
+
+  const region = { x: 20 / 320, y: 35 / 180, width: 42 / 320, height: 80 / 180 };
+  for (const [aspect, width, height] of [['9:16', 1080, 1920], ['1:1', 1080, 1080], ['16:9', 1920, 1080]]) {
+    const { body: trackingQueued } = await api(`/api/candidates/${candidateId}/track`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ region, seedTime: 0, aspect }),
+    });
+    const trackingJob = await waitForJob(trackingQueued.job.id);
+    assert.equal(trackingJob.status, 'READY_FOR_REVIEW');
+    persisted = await store.getProject(projectId);
+    candidate = persisted.sources[0].candidates.find((item) => item.id === candidateId);
+    assert.equal(candidate.track.method, 'grayscale_template_match');
+    assert.ok(candidate.track.keyframes.length >= 2);
+    assert.ok(candidate.cropPlan.keyframes.length >= 2);
+    assert.equal(candidate.cropPlan.aspect, aspect);
+
+    const { body: renderQueued } = await api(`/api/candidates/${candidateId}/render`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ aspect }),
+    });
+    const renderJob = await waitForJob(renderQueued.job.id);
+    assert.equal(renderJob.status, 'EXPORTED');
+    assert.equal(renderJob.result.width, width);
+    assert.equal(renderJob.result.height, height);
+  }
+
+  const { body: exportsResponse } = await api('/api/exports');
+  assert.deepEqual(exportsResponse.exports.map((asset) => asset.aspect).sort(), ['16:9', '1:1', '9:16']);
+  for (const asset of exportsResponse.exports) {
+    assert.equal(asset.status, 'EXPORTED');
+    assert.ok(asset.validatedAt);
+    const { response } = await api(asset.fileUrl, { headers: { range: 'bytes=0-63' } });
+    assert.equal(response.status, 206);
+    assert.equal((await response.arrayBuffer()).byteLength, 64);
+  }
+
+  const reloaded = await new JsonStore(dataDir).init();
+  const reopened = await reloaded.getProject(projectId);
+  assert.equal(reopened.sources.length, 1);
+  assert.equal(reopened.exports.length, 3, 'source review and export records must persist across service reload');
+});
