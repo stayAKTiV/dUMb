@@ -25,8 +25,10 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
   const generated = spawnSync('ffmpeg', [
     '-hide_banner', '-loglevel', 'error', '-y',
     '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=12:d=8',
+    '-f', 'lavfi', '-i', 'color=c=white:s=42x80:r=12',
     '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=8',
-    '-vf', "drawbox=x='20+20*t':y=35:w=42:h=80:color=white:t=fill",
+    '-filter_complex', "[0:v][1:v]overlay=x='20+20*t':y=35:shortest=1[v]",
+    '-map', '[v]', '-map', '2:a',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', fixture,
   ], { encoding: 'utf8', timeout: 30_000 });
   assert.equal(generated.status, 0, `synthetic source generation failed: ${generated.stderr}`);
