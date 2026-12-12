@@ -133,6 +133,12 @@ export class JsonStore {
 export function publicProject(project) {
   return {
     ...project,
-    sources: project.sources.map(({ filePath, ...source }) => ({ ...source, hasMediaFile: Boolean(filePath) })),
+    sources: project.sources.map(({ filePath, posterPath, ...source }) => ({
+      ...source,
+      hasMediaFile: Boolean(filePath),
+      mediaUrl: `/api/sources/${source.id}/file`,
+      posterUrl: posterPath ? `/api/sources/${source.id}/poster` : null,
+    })),
+    exports: project.exports.map(({ filePath, ...asset }) => ({ ...asset, fileUrl: `/api/exports/${asset.id}/file` })),
   };
 }

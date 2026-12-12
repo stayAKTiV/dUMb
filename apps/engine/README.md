@@ -27,7 +27,9 @@ cd apps/engine
 node src/cli.mjs
 ```
 
-The default address is `http://127.0.0.1:8788`. The service refuses to bind to a non-loopback address. Set `DUMB_ENGINE_PORT` to change the port, `DUMB_ENGINE_DATA_DIR` to select a data directory (default `~/.dumb/intelligent-clipping`), and `DUMB_ENGINE_MAX_UPLOAD_BYTES` to adjust the upload limit (default 20 GiB). The API allows browser origins `http://localhost:5173` and `http://127.0.0.1:5173` by default; other origins should be deliberately added to the configured allow-list in the embedding app.
+The default address is `http://127.0.0.1:8788`. The service refuses to bind to a non-loopback address. Set `DUMB_ENGINE_PORT` to change the port, `DUMB_ENGINE_DATA_DIR` to select a data directory (default `~/.dumb/intelligent-clipping`), and `DUMB_ENGINE_MAX_UPLOAD_BYTES` to adjust the upload limit (default 20 GiB). The API allows `http://localhost:5173` and `http://127.0.0.1:5173` by default. Add other exact HTTP(S) origins with the comma-separated `DUMB_ENGINE_ALLOWED_ORIGINS` environment variable; wildcard origins and URL paths are rejected.
+
+Start the operator UI in a second terminal with `moon run web:dev`. It uses `http://127.0.0.1:8788` by default. Set `VITE_ENGINE_URL` in the web app environment if the local service uses another port.
 
 ## Processing workflow
 
@@ -35,9 +37,9 @@ The JSON API is served under `/api`:
 
 1. `POST /api/projects` with `{ "name": "Wildlife review", "profile": "wildlife" }` creates a durable project. The supported configurable profiles are `wildlife`, `comedy`, `animation`, `action`, `anime`, `boxing`, `biography`, `horror_tv`, `horror_film`, and `football`.
 2. `POST /api/projects/:projectId/sources` streams the raw request body to disk. Set `X-File-Name` to the original filename. The server creates a unique managed filename and obtains actual stream metadata using FFprobe.
-3. `POST /api/sources/:sourceId/analyze` queues a persistent job. Poll `GET /api/jobs/:jobId`. Analysis decodes one scaled grayscale video sample per second, measures frame-to-frame visual difference and sustained scene changes, extracts mono audio and measures one-second RMS energy, then generates non-overlapping explainable candidates using the selected profile’s configurable signal weights.
+3. `POST /api/sources/:sourceId/analyze` queues a persistent job. Poll `GET /api/jobs/:jobId`; `GET /api/projects/:projectId/jobs` lists saved jobs so the UI can reconnect after navigation or reload. Analysis decodes one scaled grayscale video sample per second, measures frame-to-frame visual difference and sustained scene changes, extracts mono audio and measures one-second RMS energy, then generates non-overlapping explainable candidates using the selected profile’s configurable signal weights.
 4. `POST /api/candidates/:candidateId/track` with a normalized `region` (`x`, `y`, `width`, `height` in the source frame), a `seedTime` at the candidate start, and an `aspect` runs real FFmpeg frame decoding plus grayscale template matching at 2 fps. The result includes bounding boxes and match confidence. This is an operator-selected template tracker, not an automatic object detector, re-identification model, or pose estimator; it can drift on occlusion, large scale changes, rotation, or visually repetitive footage.
-5. `PATCH /api/candidates/:candidateId` stores changed boundaries, review state and internal notes. The operator must explicitly approve before `POST /api/candidates/:candidateId/render` queues a render. Rendering requires a saved tracked crop plan for the requested ratio.
+5. `PATCH /api/candidates/:candidateId` stores changed boundaries, review state and internal notes. Changing either boundary clears the previous tracking path and crop plan; track the selected subject again before rendering. The operator must explicitly approve before `POST /api/candidates/:candidateId/render` queues a render. Rendering requires a saved tracked crop plan for the requested ratio.
 6. The render job exposes FFmpeg timestamp-based progress. Before the export is recorded as complete, FFprobe checks dimensions, duration and required audio; FFmpeg fully decodes the output to validate readability. `GET /api/exports` lists validated files and `/api/exports/:exportId/file` supports byte ranges.
 7. `PATCH /api/projects/:projectId/rights` stores rights status and provenance metadata. Rights do not become valid through analysis or rendering; unknown/restricted and fair-use/fair-dealing-review items remain explicit human-review concerns. The engine has no publishing feature.
 
@@ -74,6 +76,6 @@ The unit tests cover profile weights, metadata constraints, boundary/scoring log
 
 - Project persistence is a local JSON store without user accounts, encryption-at-rest, multi-user locking or shared-project synchronization. Run only on a trusted local machine and back up the data directory.
 - The allowed-origin list, loopback binding and unique managed paths reduce local exposure but are not a substitute for an authenticated multi-user service.
-- The React project/editor route must be connected to this API before the full operator workflow is available through the application UI.
-- Heavy work runs as local child processes. Cancellation is available by job ID, but forcibly stopped FFmpeg tasks may leave partial files for later cleanup.
+- The React project home and Clip Studio are connected to this API for local project creation, streaming upload, analysis, target marking, boundary edits, review, rights status and validated export download. Start the engine separately from the web app.
+- Heavy work runs as local child processes. Cancellation is available by job ID, but forcibly stopped FFmpeg tasks may leave partial files for later cleanup. If the engine restarts while a job is active, that persisted job is marked failed with a retry message; processing is not automatically resumed.
 - Variable frame-rate media is probed and flagged; exact boundary behavior depends on FFmpeg’s decoder/timestamps. Proxy time mapping and alternate-output batch queueing are future work.

@@ -58,10 +58,12 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
   assert.equal(projectResponse.project.profile, 'boxing');
 
   const sourceBytes = await (await import('node:fs/promises')).readFile(fixture);
+  const originalFilename = 'résumé-moving-subject.mp4';
   const { body: sourceResponse } = await api(`/api/projects/${projectId}/sources`, {
-    method: 'POST', headers: { 'content-type': 'video/mp4', 'x-file-name': 'moving-subject.mp4' }, body: sourceBytes,
+    method: 'POST', headers: { 'content-type': 'video/mp4', 'x-file-name': encodeURIComponent(originalFilename) }, body: sourceBytes,
   });
   const source = sourceResponse.source;
+  assert.equal(source.originalFilename, originalFilename);
   assert.equal(source.metadata.width, 320);
   assert.equal(source.metadata.height, 180);
   assert.equal(source.metadata.videoCodec, 'h264');
@@ -69,9 +71,20 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
   assert.equal(source.filePath, undefined, 'internal local paths must not be disclosed by the API');
   assert.ok(source.metadata.duration >= 7.9 && source.metadata.duration <= 8.1);
 
-  const { response: rangeResponse } = await api(source.mediaUrl, { headers: { range: 'bytes=0-63' } });
+  const { response: mediaResponse } = await api(source.mediaUrl);
+  assert.equal(mediaResponse.headers.get('content-type'), 'video/mp4');
+  assert.match(mediaResponse.headers.get('content-disposition'), /^inline; filename=/);
+  assert.match(mediaResponse.headers.get('content-disposition'), /filename\*=UTF-8''r%C3%A9sum%C3%A9-moving-subject\.mp4/);
+  await mediaResponse.arrayBuffer();
+
+  const { response: rangeResponse } = await api(source.mediaUrl, { headers: { range: 'bytes=0-63', origin: 'http://localhost:5173' } });
   assert.equal(rangeResponse.status, 206);
+  assert.equal(rangeResponse.headers.get('access-control-allow-origin'), 'http://localhost:5173');
   assert.equal((await rangeResponse.arrayBuffer()).byteLength, 64);
+  const invalidRange = await fetch(`${base}${source.mediaUrl}`, { headers: { range: 'bytes=0-1,4-5', origin: 'http://localhost:5173' } });
+  assert.equal(invalidRange.status, 416);
+  assert.equal(invalidRange.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+  assert.equal(invalidRange.headers.get('content-range'), `bytes */${source.sizeBytes}`);
 
   const { body: analysisQueued } = await api(`/api/sources/${source.id}/analyze`, { method: 'POST' });
   const analysisJob = await waitForJob(analysisQueued.job.id);
@@ -121,6 +134,13 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
     assert.equal(response.status, 206);
     assert.equal((await response.arrayBuffer()).byteLength, 64);
   }
+
+  const originalFilePath = (await store.findSource(source.id)).source.filePath;
+  await store.mutateSource(source.id, (record) => { record.filePath = join(workspace, 'missing-source.mp4'); });
+  const missingMedia = await fetch(`${base}${source.mediaUrl}`, { headers: { origin: 'http://localhost:5173' } });
+  assert.equal(missingMedia.status, 404);
+  assert.equal(missingMedia.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+  await store.mutateSource(source.id, (record) => { record.filePath = originalFilePath; });
 
   const reloaded = await new JsonStore(dataDir).init();
   const reopened = await reloaded.getProject(projectId);

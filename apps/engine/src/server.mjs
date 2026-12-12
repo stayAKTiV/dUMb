@@ -13,6 +13,7 @@ const RIGHTS = new Set(['ORIGINAL', 'LICENSED', 'AUTHORIZED', 'PUBLIC_DOMAIN', '
 const HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const DEFAULT_ORIGINS = new Set(['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:8788', 'http://127.0.0.1:8788']);
+const INCOMPLETE_JOB_STATES = new Set(['INGESTED', 'PROBING', 'PREPARING', 'ANALYSING', 'DETECTING_SUBJECTS', 'TRACKING', 'GENERATING_CANDIDATES', 'RENDER_QUEUED', 'RENDERING', 'VALIDATING']);
 
 function json(response, statusCode, payload, headers = {}) {
   const body = JSON.stringify(payload);
@@ -49,20 +50,46 @@ function sanitizeFilename(value) {
   return clean || 'untitled-video';
 }
 
-function contentDisposition(name) {
-  const safe = sanitizeFilename(name).replace(/["\\]/g, '_');
-  return `attachment; filename="${safe}"`;
+function configuredOrigins(value = process.env.DUMB_ENGINE_ALLOWED_ORIGINS ?? '') {
+  const origins = new Set(DEFAULT_ORIGINS);
+  for (const entry of value.split(',')) {
+    const origin = entry.trim();
+    if (!origin) continue;
+    let parsed;
+    try { parsed = new URL(origin); }
+    catch { throw new Error(`Invalid UI origin in DUMB_ENGINE_ALLOWED_ORIGINS: ${origin}`); }
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== origin) {
+      throw new Error(`DUMB_ENGINE_ALLOWED_ORIGINS entries must be exact HTTP(S) origins without paths: ${origin}`);
+    }
+    origins.add(origin);
+  }
+  return origins;
+}
+
+function contentDisposition(name, kind = 'attachment') {
+  const safe = sanitizeFilename(name);
+  const fallback = safe.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  const encoded = encodeURIComponent(safe).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${kind}; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
 function fail(message, statusCode = 400) { throw Object.assign(new Error(message), { statusCode }); }
 
-function sendFile(request, response, filePath, downloadName) {
+function mediaContentType(name) {
+  return {
+    '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
+    '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo', '.mpeg': 'video/mpeg', '.mpg': 'video/mpeg',
+  }[extname(name).toLowerCase()] ?? 'application/octet-stream';
+}
+
+function sendFile(request, response, filePath, downloadName, corsHeaders = {}, disposition = 'attachment') {
   stat(filePath).then((info) => {
-    if (!info.isFile()) return json(response, 404, { error: 'Media file is not available' });
+    if (!info.isFile()) return json(response, 404, { error: 'Media file is not available' }, corsHeaders);
     const rangeHeader = request.headers.range;
     const headers = {
-      'accept-ranges': 'bytes', 'content-type': 'video/mp4',
-      'content-disposition': contentDisposition(downloadName), 'cache-control': 'no-store',
+      ...corsHeaders,
+      'accept-ranges': 'bytes', 'content-type': mediaContentType(downloadName),
+      'content-disposition': contentDisposition(downloadName, disposition), 'cache-control': 'no-store',
     };
     if (!rangeHeader) {
       response.writeHead(200, { ...headers, 'content-length': info.size });
@@ -70,17 +97,17 @@ function sendFile(request, response, filePath, downloadName) {
       return;
     }
     const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
-    if (!match) return json(response, 416, { error: 'Invalid byte range' });
+    if (!match) return json(response, 416, { error: 'Invalid byte range' }, { ...corsHeaders, 'content-range': `bytes */${info.size}` });
     let start = match[1] ? Number(match[1]) : Math.max(0, info.size - Number(match[2]));
     let end = match[2] && match[1] ? Number(match[2]) : info.size - 1;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || start >= info.size) {
-      return response.writeHead(416, { 'content-range': `bytes */${info.size}` }).end();
+      return response.writeHead(416, { ...corsHeaders, 'content-range': `bytes */${info.size}` }).end();
     }
     end = Math.min(end, info.size - 1);
     response.writeHead(206, { ...headers, 'content-length': end - start + 1, 'content-range': `bytes ${start}-${end}/${info.size}` });
     createReadStream(filePath, { start, end }).pipe(response);
   }).catch((error) => {
-    if (!response.headersSent) json(response, 404, { error: 'Media file is not available' });
+    if (!response.headersSent) json(response, 404, { error: 'Media file is not available' }, corsHeaders);
   });
 }
 
@@ -104,9 +131,18 @@ function createPublicJob(job) {
   return safe;
 }
 
-export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DATA_DIR ?? join(process.env.HOME ?? process.cwd(), '.dumb', 'intelligent-clipping'), maxUploadBytes = Number(process.env.DUMB_ENGINE_MAX_UPLOAD_BYTES ?? 20 * 1024 ** 3), allowedOrigins = DEFAULT_ORIGINS } = {}) {
+export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DATA_DIR ?? join(process.env.HOME ?? process.cwd(), '.dumb', 'intelligent-clipping'), maxUploadBytes = Number(process.env.DUMB_ENGINE_MAX_UPLOAD_BYTES ?? 20 * 1024 ** 3), allowedOrigins = configuredOrigins() } = {}) {
   const root = resolve(dataDir);
   const store = await new JsonStore(root).init();
+  for (const job of await store.listJobs()) {
+    if (!INCOMPLETE_JOB_STATES.has(job.status)) continue;
+    await store.mutateJob(job.id, (record) => {
+      record.status = 'FAILED';
+      record.message = 'Interrupted by local engine restart; retry this operation from the project.';
+      record.error = 'The local processing worker stopped before this job completed.';
+      record.updatedAt = new Date().toISOString();
+    });
+  }
   const active = new Map();
   const server = createHttpServer((request, response) => {
     void route(request, response).catch((error) => {
@@ -280,6 +316,12 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         if (!project) fail('Project not found', 404);
         json(response, 200, { project: publicProject(project) }, headers); return;
       }
+      if (method === 'GET' && parts[3] === 'jobs' && parts.length === 4) {
+        const project = await store.getProject(projectId);
+        if (!project) fail('Project not found', 404);
+        const jobs = (await store.listJobs({ projectId })).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt));
+        json(response, 200, { jobs: jobs.map(createPublicJob) }, headers); return;
+      }
       if (method === 'PATCH' && parts[3] === 'rights') {
         const body = await readJson(request);
         if (!RIGHTS.has(body.status)) fail('Rights status is not supported');
@@ -292,7 +334,9 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
       if (method === 'POST' && parts[3] === 'sources' && parts.length === 4) {
         const project = await store.getProject(projectId);
         if (!project) fail('Project not found', 404);
-        const originalFilename = sanitizeFilename(request.headers['x-file-name'] ?? 'untitled-video');
+        let requestedName = request.headers['x-file-name'] ?? 'untitled-video';
+        try { requestedName = decodeURIComponent(requestedName); } catch { /* keep a malformed encoded name safely sanitized below */ }
+        const originalFilename = sanitizeFilename(requestedName);
         const sourceId = randomUUID();
         const paths = sourcePaths(projectId, sourceId, sourceExtension(originalFilename));
         await mkdir(dirname(paths.source), { recursive: true, mode: 0o700 });
@@ -326,7 +370,7 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
       const sourceId = ensureUUID(parts[2], 'Source ID');
       const located = await store.findSource(sourceId);
       if (!located) fail('Source not found', 404);
-      if (method === 'GET' && parts[3] === 'file') { sendFile(request, response, located.source.filePath, located.source.originalFilename); return; }
+      if (method === 'GET' && parts[3] === 'file') { sendFile(request, response, located.source.filePath, located.source.originalFilename, headers, 'inline'); return; }
       if (method === 'GET' && parts[3] === 'poster') {
         if (!located.source.posterPath) fail('Poster is not available yet', 404);
         const file = await stat(located.source.posterPath);
@@ -376,7 +420,14 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
             const start = body.start ?? current.start;
             const end = body.end ?? current.end;
             if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > record.metadata.duration) fail('Clip boundaries must be within the source duration');
+            const boundariesChanged = start !== current.start || end !== current.end;
             current.start = start; current.end = end; current.duration = end - start;
+            if (boundariesChanged) {
+              delete current.track;
+              delete current.cropPlan;
+              current.trackingConfidence = null;
+              current.cropWarnings = [];
+            }
           }
           if (body.aspect !== undefined) { normalizeAspect(body.aspect); current.aspect = body.aspect; }
           if (body.notes !== undefined) { if (typeof body.notes !== 'string' || body.notes.length > 2000) fail('Review notes must be at most 2,000 characters'); current.notes = body.notes; }
@@ -425,7 +476,7 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
       const projects = await store.listProjects();
       for (const project of projects) {
         const asset = project.exports.find((item) => item.id === exportId);
-        if (asset) { sendFile(request, response, asset.filePath, asset.fileName); return; }
+        if (asset) { sendFile(request, response, asset.filePath, asset.fileName, headers); return; }
       }
       fail('Export not found', 404);
     }
