@@ -106,3 +106,35 @@ The engine can also be started directly with `cd apps/engine && node src/cli.mjs
 ## Recommended next engineering phase
 
 First, install and verify `ffmpeg` and `ffprobe` in each CI matrix environment so the real ingestion, analysis, tracking, and render integration test runs on Ubuntu, Windows, and macOS instead of skipping. Then add a model-adapter boundary for body-aware and non-human subject detection. Select any model only after verifying licensing, distribution terms, package size, and CPU/runtime requirements, and test it on authorized human, animation, wildlife, and sports footage before claiming support.
+
+---
+
+# Build 02.1 — Primary Character Lock & Clipping Engine Finalization
+
+**Delivery status:** dependent draft pull request against `feature/visual-intelligence-core`. Not merged, not deployed. Branch: `vibe/build02-1-character-lock`.
+
+## IMPLEMENTED
+
+- **Vision runtime works on machines without native TensorFlow.** `apps/engine/src/vision/runtime.mjs` now falls back from the default `@vladmandic/human` entry (which hard-requires `@tensorflow/tfjs-node`) to the package's pure-wasm node build, activates the wasm backend explicitly, and installs a scoped local-file fetch shim so bundled model weights load from disk instead of failing silently on Node's non-implemented `file://` fetch. Added `@tensorflow/tfjs-converter@4.22.0` (pure JS, no native bindings) to match the wasm build's requirements.
+- **Occlusion re-acquisition (identity continuity).** `trackPerformerInWindow` previously lost the locked subject forever once the tracker dropped the id (occlusion longer than the hold window): the crop froze on the last held box until the clip ended. It now re-acquires the same performer by position/size continuity with the predicted body box, never jumps to a person appearing elsewhere in the scene, records `reacquisitions`, and emits explicit warnings for re-acquisition and for ambiguous re-acquisition candidates.
+- **Character-locked crop planning.** `generateCropPlan` now adds: bounded velocity anticipation (the crop window leads the subject instead of trailing it), a full-body headroom bias in `full_body_fit` mode, a measurable per-keyframe subject-safe-area evaluation (`subjectInSafeArea`, 2% inset), containment restoration so smoothing lag can never let the tracked body clip the crop edges, and one aggregated operator warning naming the affected interval.
+- **Frame-boundary robustness.** Detector boxes, tracker predictions and pose-keypoint envelopes are clamped to the normalized frame; real-footage integration previously crashed on `Fallback box must fit inside the normalized frame` with genuine CenterNet/MoveNet output.
+- **Regression suite.** New `apps/engine/test/character-lock.test.mjs` covers QA scenarios A–E deterministically: single-performer follow with safe-area containment, dance-jitter step bounds, multi-person identity lock, long-occlusion re-acquisition with a decoy person, and edge-of-source movement with impossible-framing flags.
+- **CI trigger fix.** `bun-ci.yml` now runs on pull requests to any branch (previously only `main`), so the Build 02.x PR chain receives real status checks, with FFmpeg installed and `DUMB_VISION_INTEGRATION=1` set on all three OS runners.
+- **Test fixture compatibility.** The synthetic tracking fixture was rewritten for FFmpeg 7 (which rejects `drawbox` expressions evaluated at configure time) using a static box plus a moving crop window; the crowd integration fixture was replaced because Pexels removed the old video files.
+
+## VERIFIED
+
+- **Test guard defect fixed.** `vision.integration.test.mjs` no longer resolves `@vladmandic/human/package.json` (not exported → `ERR_PACKAGE_PATH_NOT_EXPORTED` → false "not installed" skip). It now resolves the main entry and probes the `Human` class or the wasm fallback build.
+- **Real model inference executed.** CenterNet person detection + MoveNet-Lightning pose on licensed Pexels footage, wasm backend. Dancer clip (4540398): 1 subject at 0.746 mean confidence, 32/32 tracking keyframes with pose landmarks, mean tracking confidence 0.649. Crowd clip (1721294): 17 distinct tracked subjects in a multi-person scene.
+- **Real 9:16 render executed and verified.** Portrait dancer source → 1080×1920 H.264/AAC MP4, 8.00 s, 4.46 MB, 200 video frames, FFprobe-verified, complete FFmpeg decode exit 0. Landscape crowd source → 1080×1920, 5.7 MB, validated.
+- **Before/after frame comparison.** [demo/build-02-1/crowd-before-after-compare.jpg](demo/build-02-1/crowd-before-after-compare.jpg): at t=5 s the static centre crop lands on a bus while the character-locked crop follows the tracked pedestrian. [demo/build-02-1/dancer-reel-frame.jpg](demo/build-02-1/dancer-reel-frame.jpg): the rendered reel frames the performer head-to-toe.
+- **Full engine suite:** 33 tests, 32 passed, 0 failed (1 skipped: the integration test without `DUMB_VISION_INTEGRATION=1`). **Integration suite with real footage:** passed end-to-end (detection → selection → tracking → crop plans → 9:16 render → decode → multi-person detection). **Web:** `tsc --noEmit` clean, vitest 4/4, production build succeeded.
+
+## REMAINING
+
+- **Model quality limits.** Detection/pose run at reduced input resolution (224 px) for CPU friendliness; small or distant subjects (e.g. the crowd scene, crop 144×256 px) produce low-confidence tracks and small crops. The safe-area check honestly flags 19/32 keyframes on the dancer clip because the performer fills the source frame and raised arms exceed it — a source limitation, not a tracking failure.
+- **Cross-OS CI evidence.** CI now installs FFmpeg and enables the integration test on all runners, but the run for this branch must be inspected when the PR is opened; hosted-runner results are recorded separately from the local evidence above.
+- **Runtime limitation.** This engine remains a local Node.js + FFmpeg processing service. It is not an iPhone-hosted or remotely accessible processing service; mobile/cloud execution is unimplemented and unverified.
+- **Manual correction UX.** Manual subject selection exists (operator picks a detected person); frame-by-frame manual crop correction still operates through the existing manual template tracker, not per-frame adjustment.
+- Rights/provenance gating is unchanged: UNKNOWN/RESTRICTED remain unpublishable, and human approval is still mandatory.

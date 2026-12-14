@@ -9,8 +9,9 @@ on:
     branches: [main]
     paths-ignore:
       - "*.md"
+  # Run on every pull request regardless of base branch: the Build 02.x PR chain
+  # targets feature branches, and those checks must also gate merges.
   pull_request:
-    branches: [main]
     paths-ignore:
       - "*.md"
   workflow_dispatch:

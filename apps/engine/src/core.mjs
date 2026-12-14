@@ -117,7 +117,10 @@ export function generateCandidates({ sourceId, duration, profile = 'biography', 
 
 function clamp(value, min, max) { return Math.min(max, Math.max(min, value)); }
 
-export function generateCropPlan(track, { sourceWidth, sourceHeight, aspect = '9:16', margin = 1.35, smoothing = 0.28, mode = 'single_subject_follow' }) {
+// Character-locked crop planning: the crop window follows the tracked subject box
+// with bounded velocity anticipation, full-body headroom bias, and a measurable
+// subject-safe-area evaluation for every keyframe.
+export function generateCropPlan(track, { sourceWidth, sourceHeight, aspect = '9:16', margin = 1.35, smoothing = 0.28, mode = 'single_subject_follow', anticipationSeconds = 0.3, headroomRatio = 0.12 }) {
   const { ratio } = normalizeAspect(aspect);
   if (!Number.isInteger(sourceWidth) || !Number.isInteger(sourceHeight) || sourceWidth < 2 || sourceHeight < 2) throw new Error('Invalid source dimensions');
   if (!Array.isArray(track) || track.length === 0) throw new Error('Subject tracking has no keyframes');
@@ -138,12 +141,45 @@ export function generateCropPlan(track, { sourceWidth, sourceHeight, aspect = '9
   if (cropWidth < 320 || cropHeight < 320) warnings.add('The selected crop may not contain enough pixels for a high-resolution export.');
   if (valid.some((p) => (p.confidence ?? 1) < 0.35)) warnings.add('Tracking confidence is low for one or more keyframes. Review the target path.');
 
+  // Per-keyframe velocity estimate (source px/s) used to anticipate movement so the
+  // crop window leads the subject instead of trailing it.
+  const velocity = valid.map((point, index) => {
+    if (index < valid.length - 1) {
+      const next = valid[index + 1];
+      const dt = Math.max(0.04, next.time - point.time);
+      return {
+        vx: ((next.x + next.width / 2) - (point.x + point.width / 2)) / dt,
+        vy: ((next.y + next.height / 2) - (point.y + point.height / 2)) / dt,
+      };
+    }
+    if (index > 0) {
+      const prev = valid[index - 1];
+      const dt = Math.max(0.04, point.time - prev.time);
+      return {
+        vx: ((point.x + point.width / 2) - (prev.x + prev.width / 2)) / dt,
+        vy: ((point.y + point.height / 2) - (prev.y + prev.height / 2)) / dt,
+      };
+    }
+    return { vx: 0, vy: 0 };
+  });
+  const maxLeadX = cropWidth * 0.15;
+  const maxLeadY = cropHeight * 0.15;
+
   let previous = null;
-  const keyframes = valid.map((point) => {
-    const centerX = point.x + point.width / 2;
-    const centerY = point.y + point.height / 2;
-    let x = clamp(centerX - cropWidth / 2, 0, sourceWidth - cropWidth);
+  const unsafeIntervals = [];
+  const keyframes = valid.map((point, index) => {    const { vx, vy } = velocity[index];
+    const leadX = clamp(vx * anticipationSeconds, -maxLeadX, maxLeadX) * ((point.confidence ?? 1) >= 0.35 ? 1 : 0.4);
+    const leadY = clamp(vy * anticipationSeconds, -maxLeadY, maxLeadY) * ((point.confidence ?? 1) >= 0.35 ? 1 : 0.4);
+    const centerX = point.x + point.width / 2 + leadX;
+    let centerY = point.y + point.height / 2 + leadY;
     let y = clamp(centerY - cropHeight / 2, 0, sourceHeight - cropHeight);
+    if (mode === 'full_body_fit' && point.height < cropHeight) {
+      // Bias the crop upward so the subject's head keeps proportional headroom
+      // while as much of the body as the crop height allows stays in frame.
+      const headroom = Math.min(cropHeight * headroomRatio, (cropHeight - point.height) / 2);
+      y = clamp(point.y - headroom, 0, sourceHeight - cropHeight);
+    }
+    let x = clamp(centerX - cropWidth / 2, 0, sourceWidth - cropWidth);
     if (previous) {
       const elapsed = Math.max(0.04, point.time - previous.time);
       const alpha = 1 - (1 - smoothing) ** (elapsed * 2);
@@ -152,10 +188,38 @@ export function generateCropPlan(track, { sourceWidth, sourceHeight, aspect = '9
       x = previous.x + clamp((x - previous.x) * alpha, -maxStepX, maxStepX);
       y = previous.y + clamp((y - previous.y) * alpha, -maxStepY, maxStepY);
     }
-    const keyframe = { time: rounded(point.time, 3), x: rounded(x, 2), y: rounded(y, 2), width: cropWidth, height: cropHeight, confidence: rounded(point.confidence ?? 1) };
+    // Containment restore: smoothing lag must never let the tracked body clip the
+    // crop's safe area. Shift the window by the minimum amount that keeps the
+    // subject inside the inset safe region (bounded by the source frame), even if
+    // that exceeds the smoothing rate.
+    const insetX = cropWidth * 0.02;
+    const insetY = cropHeight * 0.02;
+    const overflowRight = (point.x + point.width + insetX) - (x + cropWidth);
+    const overflowLeft = (x + insetX) - point.x;
+    const restoreX = Math.max(0, overflowRight, overflowLeft);
+    if (restoreX > 0) x = clamp(x + (overflowRight >= overflowLeft ? restoreX : -restoreX), 0, sourceWidth - cropWidth);
+    const overflowBottom = (point.y + point.height + insetY) - (y + cropHeight);
+    const overflowTop = (y + insetY) - point.y;
+    const restoreY = Math.max(0, overflowBottom, overflowTop);
+    if (restoreY > 0) y = clamp(y + (overflowBottom >= overflowTop ? restoreY : -restoreY), 0, sourceHeight - cropHeight);
+    // Subject-safe-area evaluation: the tracked body box must sit fully inside the
+    // crop rect (2% inset) for the framing to count as safe at this keyframe.
+    const subjectInSafeArea = point.x >= x + insetX && point.y >= y + insetY
+      && point.x + point.width <= x + cropWidth - insetX
+      && point.y + point.height <= y + cropHeight - insetY;
+    const keyframe = {
+      time: rounded(point.time, 3), x: rounded(x, 2), y: rounded(y, 2), width: cropWidth, height: cropHeight,
+      confidence: rounded(point.confidence ?? 1), subjectInSafeArea,
+    };
+    if (!subjectInSafeArea) {
+      unsafeIntervals.push(point.time);
+    }
     previous = keyframe;
     return keyframe;
   });
+  if (unsafeIntervals.length) {
+    warnings.add('The subject leaves the safe area of the crop at ' + unsafeIntervals.length + ' tracked keyframe(s) between ' + rounded(unsafeIntervals[0], 1) + 's and ' + rounded(unsafeIntervals[unsafeIntervals.length - 1], 1) + 's; the source frame limits how far the crop can follow. Review the affected interval.');
+  }
   if (mode === 'full_body_fit' && warnings.has('Selected subject may be cropped because its tracked bounds exceed the available crop.')) {
     warnings.add('Full-body framing is not possible in this source composition; try a wider aspect ratio or manual framing.');
   }

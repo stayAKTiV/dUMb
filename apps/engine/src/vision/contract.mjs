@@ -76,7 +76,16 @@ export function bodyEnvelopeFromPose(pose, fallbackBox, options = {}) {
     .map((point) => ({ name: normalizeKeypointName(point.name), x: Number(point.x), y: Number(point.y), score: Number(point.score ?? 0) }))
     .filter((point) => POSE_KEYPOINTS.includes(point.name));
   const visible = landmarks.filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y) && point.score >= opts.minKeypointScore);
-  const fallback = validateNormalizedBox(fallbackBox, 'Fallback box');
+  // Detector and tracker boxes can sit a fraction outside the normalized frame
+  // (velocity extrapolation, model box rounding); clamp them before validation.
+  const fallbackLeft = clamp01(fallbackBox.x);
+  const fallbackTop = clamp01(fallbackBox.y);
+  const fallbackRight = clamp01(fallbackBox.x + fallbackBox.width);
+  const fallbackBottom = clamp01(fallbackBox.y + fallbackBox.height);
+  const fallback = validateNormalizedBox(
+    { x: fallbackLeft, y: fallbackTop, width: fallbackRight - fallbackLeft, height: fallbackBottom - fallbackTop },
+    'Fallback box',
+  );
   if (visible.length < opts.minVisibleKeypoints) {
     return { box: fallback, coverage: visible.length / POSE_KEYPOINTS.length, quality: 'BOX_ONLY', visibleKeypoints: visible.length, landmarks };
   }
@@ -90,10 +99,18 @@ export function bodyEnvelopeFromPose(pose, fallbackBox, options = {}) {
     width: (Math.max(...xs) - Math.min(...xs)) + 2 * padX,
     height: (Math.max(...ys) - Math.min(...ys)) + 2 * padY,
   };
-  const left = Math.min(extent.x, fallback.x);
-  const top = Math.min(extent.y, fallback.y);
-  const right = Math.max(extent.x + extent.width, fallback.x + fallback.width);
-  const bottom = Math.max(extent.y + extent.height, fallback.y + fallback.height);
+  // Clamp the keypoint extent to the normalized frame: keypoints are clamped
+  // individually elsewhere, but padding around frame-edge keypoints can push the
+  // raw envelope slightly outside 0..1.
+  const extentLeft = clamp01(extent.x);
+  const extentTop = clamp01(extent.y);
+  const extentRight = clamp01(extent.x + extent.width);
+  const extentBottom = clamp01(extent.y + extent.height);
+  const hasExtent = extentRight - extentLeft > 0 && extentBottom - extentTop > 0;
+  const left = hasExtent ? Math.min(extentLeft, fallback.x) : fallback.x;
+  const top = hasExtent ? Math.min(extentTop, fallback.y) : fallback.y;
+  const right = hasExtent ? Math.max(extentRight, fallback.x + fallback.width) : fallback.x + fallback.width;
+  const bottom = hasExtent ? Math.max(extentBottom, fallback.y + fallback.height) : fallback.y + fallback.height;
   const box = validateNormalizedBox({ x: left, y: top, width: right - left, height: bottom - top }, 'Body envelope');
   const coverage = visible.length / POSE_KEYPOINTS.length;
   return {

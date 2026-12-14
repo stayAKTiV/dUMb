@@ -191,10 +191,15 @@ export async function trackPerformerInWindow({ sourcePath, start, end, sourceWid
   const seedBox = validateNormalizedBox(subject.meanBox, 'Selected subject reference box');
   const keyframes = [];
   const warnings = [];
+  const reacquisitions = [];
   let lockedId = null;
   let holdCount = 0;
   let holdBox = null;
   let holdConfidence = 0;
+  let holdVelX = 0;
+  let holdVelY = 0;
+  let lastLockedCenter = null;
+  let lastLockedTime = null;
   let sawAmbiguity = false;
   let landmarkFrames = 0;
   let lostAnnounced = false;
@@ -215,7 +220,34 @@ export async function trackPerformerInWindow({ sourcePath, start, end, sourceWid
         throw new Error('The selected performer was not detected in the selected clip window. Run people detection again or choose a different subject.');
       }
     }
-    const locked = lockedId === null ? null : tracked.find((entry) => entry.id === lockedId && entry.state !== 'LOST');
+    const locked = (() => {
+      const current = lockedId === null ? null : tracked.find((entry) => entry.id === lockedId && entry.state !== 'LOST');
+      if (current || lockedId === null || !holdBox) return current;
+      // The locked track id was dropped (occlusion exceeded the hold window).
+      // Re-acquire the same performer by position/size continuity with the last
+      // held body box; never jump to a person appearing elsewhere in the scene.
+      const elapsed = holdCount / fps;
+      const predictedX = Math.min(1, Math.max(0, holdBox.x + holdVelX * elapsed));
+      const predictedY = Math.min(1, Math.max(0, holdBox.y + holdVelY * elapsed));
+      const predicted = { x: predictedX, y: predictedY, width: holdBox.width, height: holdBox.height };
+      const gate = Math.min(0.2, 0.1 + 0.02 * holdCount);
+      const candidates = tracked
+        .filter((entry) => entry.state !== 'LOST' && (entry.hits >= 2 || entry.confidence >= 0.55))
+        .map((entry) => ({ entry, distance: boxCenterDistance(entry.box, predicted) }))
+        .filter(({ entry, distance }) => distance <= gate
+          && entry.box.width / holdBox.width < 2.2 && entry.box.width / holdBox.width > 0.45
+          && entry.box.height / holdBox.height < 2.2 && entry.box.height / holdBox.height > 0.45)
+        .sort((a, b) => a.distance - b.distance);
+      if (!candidates.length) return null;
+      const chosen = candidates[0];
+      if (candidates.length > 1 && (candidates[1].distance - chosen.distance) < 0.05) {
+        sawAmbiguity = true;
+        warnings.push('Re-acquisition after occlusion at ' + (Math.round(time * 100) / 100) + 's was ambiguous; the nearest candidate was kept. Review the track before export.');
+      }
+      warnings.push('Re-acquired the selected performer at ' + (Math.round(time * 100) / 100) + 's after ' + (Math.round(elapsed * 100) / 100) + 's without detections; identity confirmed by position and size continuity.');
+      reacquisitions.push({ time: Math.round(time * 1000) / 1000, afterSeconds: Math.round(elapsed * 100) / 100 });
+      return chosen.entry;
+    })();
     if (locked) {
       holdCount = 0;
       sawAmbiguity = sawAmbiguity || locked.ambiguous;
@@ -223,6 +255,14 @@ export async function trackPerformerInWindow({ sourcePath, start, end, sourceWid
       const envelope = attached ? bodyEnvelopeFromPose({ landmarks: attached.landmarks }, locked.box) : null;
       const box = envelope?.box ?? locked.box;
       const confidence = Math.min(locked.confidence, envelope ? 0.65 + 0.35 * envelope.coverage : 0.55) * (locked.ambiguous ? 0.8 : 1);
+      const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      if (lastLockedCenter && lastLockedTime !== null && time > lastLockedTime) {
+        const dtLocked = time - lastLockedTime;
+        holdVelX = 0.6 * holdVelX + 0.4 * ((center.x - lastLockedCenter.x) / dtLocked);
+        holdVelY = 0.6 * holdVelY + 0.4 * ((center.y - lastLockedCenter.y) / dtLocked);
+      }
+      lastLockedCenter = center;
+      lastLockedTime = time;
       holdBox = box;
       holdConfidence = confidence;
       keyframes.push({
@@ -271,6 +311,7 @@ export async function trackPerformerInWindow({ sourcePath, start, end, sourceWid
     keyframes,
     meanConfidence: Math.round(meanConfidence * 1000) / 1000,
     warnings,
+    reacquisitions,
     trackingSource: 'automatic_vision',
     model: runtime.info,
     trackFps: fps,

@@ -11,7 +11,8 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@vladmandic/human": "3.3.6",
-    "@tensorflow/tfjs-backend-wasm": "4.22.0"
+    "@tensorflow/tfjs-backend-wasm": "4.22.0",
+    "@tensorflow/tfjs-converter": "4.22.0",
+    "@vladmandic/human": "3.3.6"
   }
 }
