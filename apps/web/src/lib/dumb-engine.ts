@@ -21,7 +21,40 @@ export type MediaMetadata = {
   sizeBytes: number
 }
 
-export type TrackingPoint = { time: number; x: number; y: number; width: number; height: number; confidence: number }
+export type PoseLandmark = { name: string; x: number; y: number; score: number }
+export type TrackingPoint = { time: number; x: number; y: number; width: number; height: number; confidence: number; visibility?: string; landmarks?: PoseLandmark[] | null }
+export type VisionSubject = {
+  id: string
+  label: string
+  firstSeen: number
+  lastSeen: number
+  frames: number
+  meanConfidence: number
+  meanBox: { x: number; y: number; width: number; height: number }
+}
+export type VisionFramePerson = {
+  subjectId: string
+  state: string
+  ambiguous: boolean
+  box: { x: number; y: number; width: number; height: number }
+  confidence: number
+  visibility: string
+  poseCoverage: number
+  poseLandmarks: PoseLandmark[] | null
+  trackingSource: string
+}
+export type VisionFrame = { time: number; people: VisionFramePerson[] }
+export type VisionData = {
+  status: string
+  subjects: VisionSubject[]
+  frames: VisionFrame[]
+  model: Record<string, unknown>
+  sampleFps: number
+  inputWidth: number
+  inputHeight: number
+  warnings: string[]
+  detectedAt: string
+}
 export type CropPlan = {
   aspect: string
   cropWidth: number
@@ -62,6 +95,7 @@ export type Source = {
   rightsStatus: RightsStatus
   analysis: null | { status: string; signals: Array<{ time: number; motion: number; audio: number; sceneChange: boolean }>; scenes: number[]; warnings: string[]; sampledFrames: number; audioSamples: number }
   candidates: Candidate[]
+  vision?: VisionData | null
   mediaUrl: string
   posterUrl: string | null
 }

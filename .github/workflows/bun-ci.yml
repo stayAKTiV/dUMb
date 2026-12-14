@@ -9,8 +9,9 @@ on:
     branches: [main]
     paths-ignore:
       - "*.md"
+  # Run on every pull request regardless of base branch: the Build 02.x PR chain
+  # targets feature branches, and those checks must also gate merges.
   pull_request:
-    branches: [main]
     paths-ignore:
       - "*.md"
   workflow_dispatch:
@@ -60,6 +61,31 @@ jobs:
             libvulkan-dev \
             libasound2-dev
 
+
+      # Build 02: the real FFmpeg media pipeline must execute on hosted runners
+      # instead of silently skipping. Install FFmpeg/FFprobe on every supported OS.
+      - name: Install FFmpeg and FFprobe (Ubuntu)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install FFmpeg and FFprobe (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Install FFmpeg and FFprobe (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --no-progress -y
+
+      - name: Verify FFmpeg and FFprobe on PATH
+        shell: bash
+        run: |
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+          ffmpeg -hide_banner -decoders 2>/dev/null | grep -E "libx264|aac" | head -n 2
+
+      - name: Enable real media integration tests
+        shell: bash
+        run: echo "DUMB_VISION_INTEGRATION=1" >> "$GITHUB_ENV"
       - name: Setup toolchain
         uses: moonrepo/setup-toolchain@v0
         with:

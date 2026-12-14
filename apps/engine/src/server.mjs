@@ -7,6 +7,8 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { generateCandidates, generateCropPlan, PROFILES, canTransition, normalizeAspect } from './core.mjs';
 import { analyzeMedia, generatePoster, probeMedia, renderClip, sourceExtension, trackManualSubject } from './media.mjs';
+import { detectPeopleInSource, trackPerformerInWindow } from './vision/pipeline.mjs';
+import { validateVisionTrack } from './vision/contract.mjs';
 import { JsonStore, publicProject } from './store.mjs';
 
 const RIGHTS = new Set(['ORIGINAL', 'LICENSED', 'AUTHORIZED', 'PUBLIC_DOMAIN', 'CREATIVE_COMMONS', 'FAIR_USE_REVIEW', 'FAIR_DEALING_REVIEW', 'UNKNOWN', 'RESTRICTED']);
@@ -241,6 +243,91 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
     } finally { active.delete(job.id); }
   }
 
+
+  async function runVisionDetection(job) {
+    const controller = new AbortController();
+    active.set(job.id, controller);
+    try {
+      const located = await store.findSource(job.sourceId);
+      if (!located) fail('Source not found', 404);
+      const { source } = located;
+      await setProgress(job.id, 'ANALYSING', 5, 'Initializing the automatic people detector (CenterNet person detection).');
+      const vision = await detectPeopleInSource({
+        sourcePath: source.filePath,
+        duration: source.metadata.duration,
+        sourceWidth: source.metadata.width,
+        sourceHeight: source.metadata.height,
+        signal: controller.signal,
+        onProgress: ({ stage, progress, message }) => { void setProgress(job.id, stage === 'DETECTING_SUBJECTS' ? 'DETECTING_SUBJECTS' : 'ANALYSING', progress, message); },
+      });
+      await store.mutateSource(source.id, (record) => {
+        record.vision = {
+          status: 'COMPLETE',
+          frames: vision.frames,
+          subjects: vision.subjects,
+          model: vision.model,
+          sampleFps: vision.sampleFps,
+          inputWidth: vision.inputWidth,
+          inputHeight: vision.inputHeight,
+          warnings: vision.warnings,
+          detectedAt: vision.detectedAt,
+        };
+      });
+      await setProgress(job.id, 'GENERATING_CANDIDATES', 96, 'People detection complete; saving detected subjects.');
+      await setProgress(job.id, 'READY_FOR_REVIEW', 100, 'Detected ' + vision.subjects.length + ' person(s) across ' + vision.frames.length + ' sampled frames; select a performer to track.');
+      await store.mutateJob(job.id, (record) => {
+        record.completedAt = new Date().toISOString();
+        record.result = { subjectCount: vision.subjects.length, frameCount: vision.frames.length, subjects: vision.subjects.map((subject) => ({ id: subject.id, label: subject.label, meanConfidence: subject.meanConfidence, firstSeen: subject.firstSeen, lastSeen: subject.lastSeen })) };
+      });
+    } catch (error) {
+      const current = await store.getJob(job.id);
+      if (current?.status === 'CANCELLED' || controller.signal.aborted) return;
+      await store.mutateJob(job.id, (record) => { record.status = 'FAILED'; record.message = 'People detection failed'; record.error = error.message; record.updatedAt = new Date().toISOString(); }).catch(() => {});
+    } finally { active.delete(job.id); }
+  }
+
+  async function runVisionTracking(job, candidateId, subjectId, aspect) {
+    const controller = new AbortController();
+    active.set(job.id, controller);
+    try {
+      const located = await store.findSource(job.sourceId);
+      const candidate = located?.source.candidates.find((item) => item.id === candidateId);
+      if (!located || !candidate) fail('Candidate not found', 404);
+      const vision = located.source.vision;
+      const subject = vision?.subjects?.find((item) => item.id === subjectId);
+      if (!subject) fail('Run people detection on this source and select a detected performer before automatic tracking.', 409);
+      await setProgress(job.id, 'TRACKING', 3, 'Following the selected performer (' + subject.label + ') with body-aware detection and pose tracking.');
+      const track = await trackPerformerInWindow({
+        sourcePath: located.source.filePath,
+        start: candidate.start,
+        end: candidate.end,
+        sourceWidth: located.source.metadata.width,
+        sourceHeight: located.source.metadata.height,
+        subject,
+        signal: controller.signal,
+        onProgress: ({ progress, message }) => { void setJobProgress(job.id, progress, message); },
+      });
+      const keyframes = validateVisionTrack(track.keyframes, { sourceWidth: located.source.metadata.width, sourceHeight: located.source.metadata.height });
+      const plan = generateCropPlan(keyframes, {
+        sourceWidth: located.source.metadata.width, sourceHeight: located.source.metadata.height, aspect, mode: 'full_body_fit',
+      });
+      await store.mutateSource(job.sourceId, (source) => {
+        const target = source.candidates.find((item) => item.id === candidateId);
+        target.track = { ...track, keyframes };
+        target.cropPlan = plan;
+        target.aspect = aspect;
+        target.trackingConfidence = track.meanConfidence;
+        target.cropWarnings = [...track.warnings, ...plan.warnings];
+      });
+      await setProgress(job.id, 'READY_FOR_REVIEW', 100, 'Followed the selected performer across ' + track.keyframes.length + ' keyframes; mean tracking confidence ' + Math.round(track.meanConfidence * 100) + '%.');
+      await store.mutateJob(job.id, (record) => { record.result = { candidateId, subjectId, keyframes: track.keyframes.length, meanConfidence: track.meanConfidence, warnings: track.warnings }; record.completedAt = new Date().toISOString(); });
+    } catch (error) {
+      const current = await store.getJob(job.id);
+      if (current?.status === 'CANCELLED' || controller.signal.aborted) return;
+      await store.mutateJob(job.id, (record) => { record.status = 'FAILED'; record.error = error.message; record.message = 'Automatic performer tracking failed'; record.updatedAt = new Date().toISOString(); }).catch(() => {});
+    } finally { active.delete(job.id); }
+  }
+
   async function setJobProgress(jobId, progress, message) {
     await store.mutateJob(jobId, (job) => { if (job.status === 'TRACKING' || job.status === 'RENDERING') { job.progress = Math.max(0, Math.min(98, Math.round(progress))); job.message = message; } });
   }
@@ -275,8 +362,10 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         source.exports.push(outputId);
       });
       await setProgress(job.id, 'VALIDATING', 96, 'Output decoded and validated; recording verified metadata.');
-      await setProgress(job.id, 'EXPORTED', 100, 'Output decoded and validated; export is ready.');
+      // Persist the result before the terminal EXPORTED status: a client polling for
+      // EXPORTED must never observe the status without its result payload.
       await store.mutateJob(job.id, (record) => { record.completedAt = new Date().toISOString(); record.result = { exportId: outputId, width: result.metadata.width, height: result.metadata.height, duration: result.metadata.duration }; });
+      await setProgress(job.id, 'EXPORTED', 100, 'Output decoded and validated; export is ready.');
     } catch (error) {
       const current = await store.getJob(job.id);
       if (current?.status === 'CANCELLED' || controller.signal.aborted) return;
@@ -389,6 +478,14 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         void runAnalysis(job);
         json(response, 202, { job: createPublicJob(job) }, headers); return;
       }
+      if (method === 'POST' && parts[3] === 'detect') {
+        const existing = (await store.listJobs({ sourceId })).find((job) => job.kind === 'DETECTION' && ['ANALYSING', 'DETECTING_SUBJECTS'].includes(job.status));
+        if (existing) { json(response, 202, { job: createPublicJob(existing) }, headers); return; }
+        const job = { id: randomUUID(), kind: 'DETECTION', projectId: located.project.id, sourceId, status: 'ANALYSING', progress: 0, message: 'Automatic people detection queued', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        await store.addJob(job);
+        void runVisionDetection(job);
+        json(response, 202, { job: createPublicJob(job) }, headers); return;
+      }
     }
 
     if (method === 'GET' && parts[0] === 'api' && parts[1] === 'jobs' && parts[2]) {
@@ -445,6 +542,15 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         const body = await readJson(request);
         const aspect = body.aspect ?? candidate.aspect ?? '9:16';
         normalizeAspect(aspect);
+        if (body.subjectId !== undefined) {
+          if (typeof body.subjectId !== 'string' || !/^P[1-9][0-9]*$/.test(body.subjectId)) fail('subjectId must reference a detected person from automatic people detection');
+          const existing = (await store.listJobs({ sourceId: source.id })).find((job) => job.candidateId === candidateId && job.kind === 'TRACKING' && ['DETECTING_SUBJECTS', 'TRACKING'].includes(job.status));
+          if (existing) { json(response, 202, { job: createPublicJob(existing) }, headers); return; }
+          const job = { id: randomUUID(), kind: 'TRACKING', trackingMode: 'VISION_FOLLOW', projectId: project.id, sourceId: source.id, candidateId, status: 'DETECTING_SUBJECTS', progress: 0, message: 'Automatic performer tracking queued', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+          await store.addJob(job);
+          void runVisionTracking(job, candidateId, body.subjectId, aspect);
+          json(response, 202, { job: createPublicJob(job) }, headers); return;
+        }
         const job = { id: randomUUID(), kind: 'TRACKING', projectId: project.id, sourceId: source.id, candidateId, status: 'DETECTING_SUBJECTS', progress: 0, message: 'Subject tracking queued', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
         await store.addJob(job);
         void runTracking(job, candidateId, body.region, body.seedTime ?? candidate.start, aspect);
