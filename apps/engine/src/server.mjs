@@ -362,8 +362,10 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         source.exports.push(outputId);
       });
       await setProgress(job.id, 'VALIDATING', 96, 'Output decoded and validated; recording verified metadata.');
-      await setProgress(job.id, 'EXPORTED', 100, 'Output decoded and validated; export is ready.');
+      // Persist the result before the terminal EXPORTED status: a client polling for
+      // EXPORTED must never observe the status without its result payload.
       await store.mutateJob(job.id, (record) => { record.completedAt = new Date().toISOString(); record.result = { exportId: outputId, width: result.metadata.width, height: result.metadata.height, duration: result.metadata.duration }; });
+      await setProgress(job.id, 'EXPORTED', 100, 'Output decoded and validated; export is ready.');
     } catch (error) {
       const current = await store.getJob(job.id);
       if (current?.status === 'CANCELLED' || controller.signal.aborted) return;
