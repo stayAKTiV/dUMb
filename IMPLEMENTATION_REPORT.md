@@ -138,3 +138,13 @@ First, install and verify `ffmpeg` and `ffprobe` in each CI matrix environment s
 - **Runtime limitation.** This engine remains a local Node.js + FFmpeg processing service. It is not an iPhone-hosted or remotely accessible processing service; mobile/cloud execution is unimplemented and unverified.
 - **Manual correction UX.** Manual subject selection exists (operator picks a detected person); frame-by-frame manual crop correction still operates through the existing manual template tracker, not per-frame adjustment.
 - Rights/provenance gating is unchanged: UNKNOWN/RESTRICTED remain unpublishable, and human approval is still mandatory.
+
+## CI evidence (Build 02.1)
+
+[GitHub Actions run 49201855587](https://github.com/stayAKTiV/dUMb/actions/runs/49201855587) — commit `a8776d5`, pull request [#4](https://github.com/stayAKTiV/dUMb/pull/4):
+
+- `ci (ubuntu-latest)`: pass — 33 tests, 33 passed, 0 failed, 0 skipped (includes `real model inference: detect, select, follow, plan and render a real performer`)
+- `ci (macos-latest)`: pass — same result
+- `ci (windows-latest)`: pass — same result
+
+This closes the historical verification gap recorded in the Build 01 report: hosted CI now executes the real FFmpeg media pipeline and the real vision-model integration test on all three platforms instead of skipping it. An earlier run (49200865184) exposed a race in `runRender` where the terminal `EXPORTED` status was persisted before the job result; fixed in `a8776d5`.
