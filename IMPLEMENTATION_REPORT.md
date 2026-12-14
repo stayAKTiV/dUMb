@@ -134,7 +134,7 @@ First, install and verify `ffmpeg` and `ffprobe` in each CI matrix environment s
 ## REMAINING
 
 - **Model quality limits.** Detection/pose run at reduced input resolution (224 px) for CPU friendliness; small or distant subjects (e.g. the crowd scene, crop 144×256 px) produce low-confidence tracks and small crops. The safe-area check honestly flags 19/32 keyframes on the dancer clip because the performer fills the source frame and raised arms exceed it — a source limitation, not a tracking failure.
-- **Cross-OS CI evidence.** CI now installs FFmpeg and enables the integration test on all runners, but the run for this branch must be inspected when the PR is opened; hosted-runner results are recorded separately from the local evidence above.
+- **Cross-OS CI evidence.** CI installs FFmpeg and enables the integration test on all runners. The run for the branch head (`36eddf0`, run 49202454621) passed on ubuntu-latest, macos-latest and windows-latest with 33/33 engine tests including the real-model integration test; recorded under CI evidence below.
 - **Runtime limitation.** This engine remains a local Node.js + FFmpeg processing service. It is not an iPhone-hosted or remotely accessible processing service; mobile/cloud execution is unimplemented and unverified.
 - **Manual correction UX.** Manual subject selection exists (operator picks a detected person); frame-by-frame manual crop correction still operates through the existing manual template tracker, not per-frame adjustment.
 - Rights/provenance gating is unchanged: UNKNOWN/RESTRICTED remain unpublishable, and human approval is still mandatory.
@@ -148,3 +148,5 @@ First, install and verify `ffmpeg` and `ffprobe` in each CI matrix environment s
 - `ci (windows-latest)`: pass — same result
 
 This closes the historical verification gap recorded in the Build 01 report: hosted CI now executes the real FFmpeg media pipeline and the real vision-model integration test on all three platforms instead of skipping it. An earlier run (49200865184) exposed a race in `runRender` where the terminal `EXPORTED` status was persisted before the job result; fixed in `a8776d5`.
+
+[GitHub Actions run 49202454621](https://github.com/stayAKTiV/dUMb/actions/runs/49202454621) — branch head `36eddf0`, pull request [#4](https://github.com/stayAKTiV/dUMb/pull/4): all three jobs passed. The ubuntu-latest job reported 33 tests, 33 passed, 0 failed, 0 skipped, including `real model inference: detect, select, follow, plan and render a real performer` (verified in the run log).
