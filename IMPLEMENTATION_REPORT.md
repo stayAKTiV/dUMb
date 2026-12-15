@@ -180,7 +180,7 @@ Merge of `9147b02` (Build 02.1 head) into `feature/podcast-audio-mastering`, res
 
 ## CI evidence
 
-[GitHub Actions run 49448879404](https://github.com/stayAKTiV/dUMb/actions/runs/49448879404) — merge commit `eb2cd17`: ubuntu-latest and windows-latest passed before being superseded by the newer push (concurrency cancel). Final head evidence: run on `39813af` recorded below once complete.
+[GitHub Actions run 49448879404](https://github.com/stayAKTiV/dUMb/actions/runs/49448879404) — merge commit `eb2cd17`: ubuntu-latest and windows-latest passed before being superseded by the newer push (concurrency cancel). [GitHub Actions run 49449458830](https://github.com/stayAKTiV/dUMb/actions/runs/49449458830) — final head `39813af`: **all three jobs passed** (ubuntu-latest, windows-latest, macos-latest), including the real FFmpeg media pipeline and the real-model vision integration test (`DUMB_VISION_INTEGRATION=1`).
 
 ## Remaining risks (unchanged by this integration)
 
