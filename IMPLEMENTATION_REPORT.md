@@ -150,3 +150,39 @@ First, install and verify `ffmpeg` and `ffprobe` in each CI matrix environment s
 This closes the historical verification gap recorded in the Build 01 report: hosted CI now executes the real FFmpeg media pipeline and the real vision-model integration test on all three platforms instead of skipping it. An earlier run (49200865184) exposed a race in `runRender` where the terminal `EXPORTED` status was persisted before the job result; fixed in `a8776d5`.
 
 [GitHub Actions run 49202454621](https://github.com/stayAKTiV/dUMb/actions/runs/49202454621) — branch head `36eddf0`, pull request [#4](https://github.com/stayAKTiV/dUMb/pull/4): all three jobs passed. The ubuntu-latest job reported 33 tests, 33 passed, 0 failed, 0 skipped, including `real model inference: detect, select, follow, plan and render a real performer` (verified in the run log).
+
+---
+
+# Build 03 Integration — Podcast Audio Mastering reconciled with Character Lock (Build 02.1)
+
+**Delivery status:** merged reconciliation pushed to `feature/podcast-audio-mastering` (head of open pull request [#3](https://github.com/stayAKTiV/dUMb/pull/3), which targets `feature/visual-intelligence-core`). Nothing was merged into `main`; nothing was deployed.
+
+## Branch state before reconciliation
+
+- `feature/intelligent-clipping-engine` (Build 01) is fully contained in `feature/visual-intelligence-core` (Build 02): `git log origin/feature/visual-intelligence-core ^origin/feature/intelligent-clipping-engine` shows only Build 02 commits on top of it.
+- Build 02.1 Character Lock arrived via merged pull request [#4](https://github.com/stayAKTiV/dUMb/pull/4) (`9147b02`).
+- Build 03 (`feature/podcast-audio-mastering`) had forked from Build 02 at `448c6c0`, before Character Lock; pull request #3 was `CONFLICTING` against its base in `bun-ci.yml`, `core.mjs`, `server.mjs` and `pipeline.test.mjs`.
+
+## Reconciliation
+
+Merge of `9147b02` (Build 02.1 head) into `feature/podcast-audio-mastering`, resolved in `eb2cd17`:
+
+- `.github/workflows/bun-ci.yml` — kept the Build 02.x pull-request trigger that runs on every PR regardless of base branch (supersedes the explicit branch list Build 03 added).
+- `apps/engine/test/pipeline.test.mjs` — kept the Character Lock camera-panning fixture; verified working under FFmpeg 7.1.6 locally.
+- `apps/engine/src/core.mjs` and `apps/engine/src/server.mjs` auto-merged cleanly: the Character Lock and audio mastering changes touch disjoint regions (job states and mastering endpoints).
+- Follow-ups: `87dffc3` chains audio mastering into the full media pipeline test and exposes `masterUrl`/`distributionUrl` from `/api/exports`; `39813af` makes the main README describe dUMb.
+
+## Verified locally (FFmpeg 7.1.6, Node 22.24, Ubuntu sandbox)
+
+- Engine suite: **41/41 passed** with `DUMB_VISION_INTEGRATION=1` (was 33 tests pre-merge; +8 audio mastering tests). Includes real-model person detection/pose inference and the new full-chain test: ingest → analyze → track → crop → render all three aspects → master-audio with measured LUFS/dBTP verification → authenticated master/distribution downloads.
+- Web: vitest 4/4, `tsc --noEmit` clean.
+- Audio mastering targets confirmed by measurement in tests: stereo −16 LUFS, mono −19 LUFS, true peak −1.5 dBTP (±1 LU / +0.5 dB verification tolerances enforced before export).
+
+## CI evidence
+
+[GitHub Actions run 49448879404](https://github.com/stayAKTiV/dUMb/actions/runs/49448879404) — merge commit `eb2cd17`: ubuntu-latest and windows-latest passed before being superseded by the newer push (concurrency cancel). Final head evidence: run on `39813af` recorded below once complete.
+
+## Remaining risks (unchanged by this integration)
+
+- The engine remains a local single-operator service: no authentication, no multi-user isolation, remote processing not deployed (documented in `apps/engine/docs/MOBILE_ARCHITECTURE.md`).
+- `main` branch CI is red at `d6cad65` on windows-latest (`desktop:check` reports failure with no error in the captured cargo output; the identical desktop code passed windows-latest on Build 02.1 runs, and passed again on `eb2cd17` in run 49448879404 — evidence points to runner flakiness under concurrent cargo file-lock contention). Manual re-run via `workflow_dispatch` was refused for this session's GitHub App (HTTP 403).
