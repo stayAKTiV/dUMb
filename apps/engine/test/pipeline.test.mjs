@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -17,6 +17,17 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
   const { server, store } = await createEngineServer({ dataDir, maxUploadBytes: 50 * 1024 * 1024 });
   const address = await listenEngine(server, '127.0.0.1', 0);
   const base = `http://127.0.0.1:${address.port}`;
+
+  const jobMutations = [];
+  const originalMutateJob = store.mutateJob.bind(store);
+  store.mutateJob = (jobId, mutator) => originalMutateJob(jobId, (job) => {
+    const statusBefore = job.status;
+    const resultBefore = job.result;
+    const outcome = mutator(job);
+    if (job.status !== statusBefore) jobMutations.push({ id: jobId, kind: 'status', value: job.status });
+    if (job.result !== resultBefore && job.result !== undefined) jobMutations.push({ id: jobId, kind: 'result' });
+    return outcome;
+  });
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
     await rm(workspace, { recursive: true, force: true });
@@ -135,6 +146,43 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
     assert.equal((await response.arrayBuffer()).byteLength, 64);
   }
 
+  const { body: masteringQueued } = await api(`/api/sources/${source.id}/master-audio`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  const masteringJob = await waitForJob(masteringQueued.job.id);
+  assert.equal(masteringJob.status, 'EXPORTED');
+  assert.ok(Number.isFinite(masteringJob.result.integratedLufs), 'the mastering job must report the measured integrated loudness');
+  assert.ok(Number.isFinite(masteringJob.result.truePeakDbtp), 'the mastering job must report the measured true peak');
+  assert.ok(masteringJob.result.truePeakDbtp <= -1, 'the measured true peak must respect the ceiling');
+  const { body: masteringExports } = await api('/api/exports');
+  const masterAsset = masteringExports.exports.find((asset) => asset.kind === 'AUDIO_MASTER');
+  assert.ok(masterAsset, 'the mastered audio must be recorded as an export');
+  assert.equal(masterAsset.profile, 'mono');
+  assert.equal(masterAsset.loudness.master.integratedLufs, masteringJob.result.integratedLufs);
+  for (const url of [masterAsset.masterUrl, masterAsset.distributionUrl]) {
+    const { response } = await api(url, { headers: { range: 'bytes=0-63' } });
+    assert.equal(response.status, 206);
+    assert.ok((await response.arrayBuffer()).byteLength > 0);
+  }
+  const masteringMutations = jobMutations.filter((event) => event.id === masteringQueued.job.id);
+  const masteringResultIndex = masteringMutations.findIndex((event) => event.kind === 'result');
+  const masteringExportedIndex = masteringMutations.findIndex((event) => event.kind === 'status' && event.value === 'EXPORTED');
+  assert.ok(masteringResultIndex !== -1, 'the mastering result must be persisted');
+  assert.ok(masteringExportedIndex !== -1, 'the terminal EXPORTED status must be recorded');
+  assert.ok(masteringResultIndex < masteringExportedIndex, 'the result must be persisted before the EXPORTED status is published');
+
+  const sourcePathBefore = (await store.findSource(source.id)).source.filePath;
+  await store.mutateSource(source.id, (record) => { record.filePath = join(workspace, 'missing-for-render.mp4'); });
+  const { body: failedRenderQueued } = await api(`/api/candidates/${candidateId}/render`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ aspect: '16:9' }),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  const failedRender = await store.getJob(failedRenderQueued.job.id);
+  assert.equal(failedRender.status, 'FAILED');
+  assert.ok(failedRender.attemptPath, 'a failed render must record its attempt directory');
+  await assert.rejects(stat(failedRender.attemptPath), { code: 'ENOENT' }, 'partial render output must be cleaned up');
+  const failedRenderExports = (await store.getProject(projectId)).exports.filter((asset) => asset.candidateId === candidateId);
+  assert.equal(failedRenderExports.length, 3, 'a failed attempt must not add export records');
+  await store.mutateSource(source.id, (record) => { record.filePath = sourcePathBefore; });
+
   const originalFilePath = (await store.findSource(source.id)).source.filePath;
   await store.mutateSource(source.id, (record) => { record.filePath = join(workspace, 'missing-source.mp4'); });
   const missingMedia = await fetch(`${base}${source.mediaUrl}`, { headers: { origin: 'http://localhost:5173' } });
@@ -145,5 +193,5 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
   const reloaded = await new JsonStore(dataDir).init();
   const reopened = await reloaded.getProject(projectId);
   assert.equal(reopened.sources.length, 1);
-  assert.equal(reopened.exports.length, 3, 'source review and export records must persist across service reload');
+  assert.equal(reopened.exports.length, 4, 'source review, clip and audio master export records must persist across service reload');
 });

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import { ENGINE_URL, engineRequest, formatBytes, formatDuration, PROFILE_OPTIONS, type Project } from '../lib/dumb-engine'
+import { ENGINE_URL, engineRequest, formatBytes, formatDuration, isAudioExport, PROFILE_OPTIONS, type Project } from '../lib/dumb-engine'
 import '../styles/dumb.css'
 
 export const Route = createFileRoute('/')({ component: Home })
@@ -156,7 +156,7 @@ function Home() {
             ) : (
               <div className="export-list">
                 {projects.flatMap((project) => project.exports.map((asset) => ({ ...asset, projectName: project.name }))).slice(-4).reverse().map((asset) => (
-                  <div key={asset.id} className="export-row"><span className="export-check">✓</span><div className="export-name"><strong>{asset.fileName}</strong><span>{asset.projectName} · {asset.aspect} · {formatDuration(asset.duration)} · {formatBytes(asset.sizeBytes)}</span></div><span className="validated-tag">VALIDATED</span></div>
+                  <div key={asset.id} className="export-row"><span className="export-check">✓</span><div className="export-name"><strong>{asset.fileName}</strong><span>{asset.projectName} · {isAudioExport(asset) ? `PODCAST ${asset.profile.toUpperCase()}` : asset.aspect} · {formatDuration(asset.duration)} · {formatBytes(asset.sizeBytes)}</span></div><span className="validated-tag">VALIDATED</span></div>
                 ))}
               </div>
             )}

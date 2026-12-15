@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } 
 import { createFileRoute, Link } from '@tanstack/react-router'
 import {
   RIGHTS_OPTIONS, engineFileUrl, engineRequest, formatBytes, formatDuration,
-  type Candidate, type ProcessingJob, type Project, type RightsStatus, type Source,
+  isAudioExport, type AudioMasterExport, type Candidate, type ExportAsset, type ProcessingJob, type Project,
+  type RightsStatus, type Source,
 } from '../lib/dumb-engine'
 import '../styles/dumb.css'
 
@@ -33,6 +34,7 @@ function Editor() {
   const [selectionEnd, setSelectionEnd] = useState<{ x: number; y: number } | null>(null)
   const [region, setRegion] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
   const [selectedSubjectId, setSelectedSubjectId] = useState('')
+  const [masterProfile, setMasterProfile] = useState('auto')
   const [rightsStatus, setRightsStatus] = useState<RightsStatus>('UNKNOWN')
   const [rightsSaving, setRightsSaving] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -119,6 +121,11 @@ function Editor() {
       .join(' ')
   }, [visionTrack, source])
   const allCandidates = useMemo(() => project?.sources.flatMap((item) => item.candidates.map((clip) => ({ ...clip, sourceName: item.originalFilename }))) ?? [], [project])
+  const audioExports = useMemo(() => (project?.exports.filter(isAudioExport) ?? []).slice().reverse(), [project])
+  const sourceAudioExports = useMemo(() => audioExports.filter((asset) => asset.sourceId === selectedSourceId), [audioExports, selectedSourceId])
+  const latestAudioExport: AudioMasterExport | null = sourceAudioExports[0] ?? null
+  const audioMastering = job?.kind === 'AUDIO_MASTER' ? job : null
+  const audioBusy = Boolean(audioMastering && !['EXPORTED', 'FAILED', 'CANCELLED'].includes(audioMastering.status))
 
   useEffect(() => {
     setStartDraft(candidate ? candidate.start.toFixed(2) : '')
@@ -270,6 +277,18 @@ function Editor() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Render could not start.') }
   }
 
+  async function startAudioMastering() {
+    if (!source) return
+    setError('')
+    try {
+      const response = await engineRequest<JobResponse>(`/api/sources/${source.id}/master-audio`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(masterProfile === 'auto' ? {} : { profile: masterProfile }),
+      })
+      setJob(response.job)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Audio mastering could not start.') }
+  }
+
   const currentCrop = useMemo(() => {
     if (!candidate?.cropPlan?.keyframes.length) return null
     let nearest = candidate.cropPlan.keyframes[0]
@@ -379,10 +398,72 @@ function Editor() {
               </div>
             </section>
 
+            <section className="panel audio-panel" id="podcast-mastering">
+              <div className="panel-heading"><div><p className="eyebrow">04 / PODCAST MASTERING</p><h2>Master podcast audio</h2></div><span className="subtle-count">{audioExports.length.toString().padStart(2, '0')} MASTERED</span></div>
+              <div className="audio-mastering">
+                <p className="audio-note">Two-pass EBU R128 loudness analysis, voice EQ and dynamics, loudness normalization and true-peak limiting run locally. The original recording is never modified.</p>
+                <div className="audio-controls">
+                  <div className="audio-profile">
+                    <label htmlFor="master-profile">OUTPUT PROFILE</label>
+                    <select id="master-profile" value={masterProfile} onChange={(event) => setMasterProfile(event.target.value)} disabled={!source || audioBusy}>
+                      <option value="auto">Auto — {source?.metadata.channels === 1 ? 'mono (−19 LUFS)' : 'stereo (−16 LUFS)'}</option>
+                      <option value="stereo">Stereo — −16 LUFS</option>
+                      <option value="mono">Mono — −19 LUFS</option>
+                    </select>
+                  </div>
+                  <button className="button-primary button-compact" onClick={() => void startAudioMastering()} disabled={!source || audioBusy || uploading}>{audioBusy ? 'MASTERING…' : 'MASTER PODCAST AUDIO'}<span aria-hidden="true">↗</span></button>
+                </div>
+                {audioMastering && (
+                  <div className={`audio-status ${['FAILED', 'CANCELLED'].includes(audioMastering.status) ? 'audio-status-error' : ''}`} role="status">
+                    <div className="audio-status-head"><span className={audioBusy ? 'pulse-dot' : 'complete-dot'} />{audioMastering.status.replaceAll('_', ' ')} · {audioMastering.progress}%</div>
+                    <div className="job-track"><span style={{ width: `${audioMastering.progress}%` }} /></div>
+                    <div className="audio-status-message">{audioMastering.error || audioMastering.message}</div>
+                    {audioBusy && <button className="text-button" onClick={() => void engineRequest(`/api/jobs/${audioMastering.id}/cancel`, { method: 'POST' }).catch((reason) => setError(reason instanceof Error ? reason.message : 'Cancel failed.'))}>CANCEL</button>}
+                  </div>
+                )}
+                {latestAudioExport && (
+                  <div className="audio-latest">
+                    <div className="audio-latest-head"><strong>MASTERED ✓</strong><span>{new Date(latestAudioExport.validatedAt).toLocaleString()}</span></div>
+                    <div className="audio-metrics">
+                      <div><span>INTEGRATED</span><strong>{latestAudioExport.loudness.master.integratedLufs.toFixed(1)} LUFS</strong></div>
+                      <div><span>TRUE PEAK</span><strong>{latestAudioExport.loudness.master.truePeakDbtp.toFixed(1)} dBTP</strong></div>
+                      <div><span>LOUDNESS RANGE</span><strong>{latestAudioExport.loudness.master.lra.toFixed(1)} LU</strong></div>
+                      <div><span>FORMAT</span><strong>{latestAudioExport.sampleRate / 1000} kHz · {latestAudioExport.bitDepth}-bit</strong></div>
+                      <div><span>DURATION</span><strong>{formatDuration(latestAudioExport.duration)}</strong></div>
+                      <div><span>TARGET</span><strong>{latestAudioExport.targetLufs} LUFS · {latestAudioExport.truePeakCeiling} dBTP</strong></div>
+                    </div>
+                    <div className="audio-downloads">
+                      <a className="button-secondary audio-download" href={engineFileUrl(latestAudioExport.masterUrl)} download={latestAudioExport.fileName}>WAV MASTER ↓</a>
+                      <a className="button-secondary audio-download" href={engineFileUrl(latestAudioExport.distributionUrl)} download={latestAudioExport.distributionFileName}>MP3 DISTRIBUTION ↓</a>
+                    </div>
+                  </div>
+                )}
+                <div className="audio-history">
+                  <span className="eyebrow">EXPORT HISTORY</span>
+                  {audioExports.length === 0 ? <p className="audio-empty">No mastered audio for this project yet. Mastering requires a source with an audio stream.</p> : (
+                    <div className="audio-history-list">
+                      {audioExports.map((asset) => (
+                        <div className="audio-history-row" key={asset.id}>
+                          <div className="audio-history-main">
+                            <strong>{asset.fileName}</strong>
+                            <span>{asset.profile.toUpperCase()} · {asset.loudness.master.integratedLufs.toFixed(1)} LUFS · {asset.sampleRate / 1000} kHz · {formatBytes(asset.sizeBytes)} WAV · {formatBytes(asset.distributionSizeBytes)} MP3</span>
+                          </div>
+                          <div className="audio-history-links">
+                            <a href={engineFileUrl(asset.masterUrl)} download={asset.fileName}>WAV</a>
+                            <a href={engineFileUrl(asset.distributionUrl)} download={asset.distributionFileName}>MP3</a>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+
             <aside className="studio-side">
               <section className="panel rights-panel"><div className="panel-heading"><div><p className="eyebrow">PROVENANCE</p><h2>Source rights</h2></div><span className="rights-lock">◎</span></div><p>Rights are operator-supplied. Public availability, cropping, or clip length does not establish permission.</p><label htmlFor="rights-status">REVIEW STATUS</label><select id="rights-status" value={rightsStatus} onChange={(event) => setRightsStatus(event.target.value as RightsStatus)}>{RIGHTS_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><button className="button-secondary rights-save" onClick={() => void saveRights()} disabled={rightsSaving}>{rightsSaving ? 'SAVING…' : 'SAVE RIGHTS STATUS'}</button>{['UNKNOWN', 'RESTRICTED', 'FAIR_USE_REVIEW', 'FAIR_DEALING_REVIEW'].includes(rightsStatus) && <div className="rights-warning">{rightsStatus === 'RESTRICTED' ? 'Restricted source. Do not publish.' : 'Human rights/legal review required before publication.'}</div>}</section>
               <section className="panel analysis-panel"><div className="panel-heading"><div><p className="eyebrow">ANALYSIS RECEIPT</p><h2>What was measured</h2></div></div>{source?.analysis ? <><div className="analysis-metrics"><div><strong>{source.analysis.sampledFrames}</strong><span>grayscale frame samples</span></div><div><strong>{source.analysis.scenes.length}</strong><span>sustained scene changes</span></div><div><strong>{source.analysis.audioSamples}</strong><span>one-second audio windows</span></div></div><ul className="limitation-list">{source.analysis.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></> : <p className="analysis-empty">No analysis has been run for this source. Results are saved on this device.</p>}</section>
-              <section className="panel exports-panel"><div className="panel-heading"><div><p className="eyebrow">VERIFIED DELIVERABLES</p><h2>Exports</h2></div><span className="subtle-count">{project.exports.length.toString().padStart(2, '0')}</span></div>{project.exports.length === 0 ? <p className="analysis-empty">No export is complete yet. A file appears here only after FFmpeg output validation.</p> : <div className="export-list">{project.exports.slice().reverse().map((asset) => <div className="export-row" key={asset.id}><span className="export-check">✓</span><div className="export-name"><strong>{asset.fileName}</strong><span>{asset.aspect} · {asset.width}×{asset.height} · {formatDuration(asset.duration)}</span></div><a className="download-link" href={engineFileUrl(asset.fileUrl)} download>DOWNLOAD</a></div>)}</div>}</section>
+              <section className="panel exports-panel"><div className="panel-heading"><div><p className="eyebrow">VERIFIED DELIVERABLES</p><h2>Video exports</h2></div><span className="subtle-count">{project.exports.filter((asset) => !isAudioExport(asset)).length.toString().padStart(2, '0')}</span></div>{project.exports.every((asset) => isAudioExport(asset)) ? <p className="analysis-empty">No video export is complete yet. A file appears here only after FFmpeg output validation.</p> : <div className="export-list">{project.exports.filter((asset): asset is ExportAsset => !isAudioExport(asset)).slice().reverse().map((asset) => <div className="export-row" key={asset.id}><span className="export-check">✓</span><div className="export-name"><strong>{asset.fileName}</strong><span>{asset.aspect} · {asset.width}×{asset.height} · {formatDuration(asset.duration)}</span></div><a className="download-link" href={engineFileUrl(asset.fileUrl)} download>DOWNLOAD</a></div>)}</div>}</section>
             </aside>
           </div>
           <footer className="home-footer"><span>{project.name.toUpperCase()} / CLIP STUDIO</span><span>Original media remains on this machine · exports require review</span></footer>

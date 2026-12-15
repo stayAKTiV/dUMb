@@ -12,6 +12,12 @@ The service uses the system `ffprobe` and `ffmpeg` executables as child processe
 - Supported input codecs/containers depend on the locally installed FFmpeg build. MP4/H.264/AAC is the recommended baseline. Audio is optional; audio-less files are ingested and clearly reported.
 - Output is MP4/H.264/AAC (AAC is included when the source has audio) at 1080×1920 (9:16), 1080×1080 (1:1), or 1920×1080 (16:9). Small crop regions may be upscaled; the crop planner emits resolution warnings.
 
+## Podcast audio mastering (Build 03)
+
+`POST /api/sources/:sourceId/master-audio` runs a real two-pass EBU R128 mastering chain over an imported source's audio with the system FFmpeg: FFprobe audio-stream detection, voice EQ and dynamics (70 Hz high-pass, boom shelf, presence bell, 2.5:1 compressor), loudness normalization, true-peak limiting, then a 48 kHz / 24-bit WAV master plus a 48 kHz 192 kbps MP3 distribution copy. Both outputs are re-probed, fully decoded and re-measured before the export record is written; a master is only exported when measured loudness is within ±1 LU of the target and true peak within +0.5 dB of the ceiling. The source file is opened read-only and is never modified.
+
+Profiles: `stereo` → −16 LUFS, `mono` → −19 LUFS; true-peak ceiling −1.5 dBTP and loudness range 11 LU by default (`targetLufs`, `truePeakCeiling` and `loudnessRange` are configurable per request within documented bounds). The mono profile is selected automatically for single-channel sources. The full contract, processing details, the hardware adapter interface for future capture devices, and limitations are documented in `docs/AUDIO_MASTERING.md`. Audio mastering is post-production only; it is not a real-time microphone processor.
+
 ## Start the service
 
 From the repository root:
@@ -41,7 +47,8 @@ The JSON API is served under `/api`:
 4. `POST /api/candidates/:candidateId/track` with a normalized `region` (`x`, `y`, `width`, `height` in the source frame), a `seedTime` at the candidate start, and an `aspect` runs real FFmpeg frame decoding plus grayscale template matching at 2 fps. The result includes bounding boxes and match confidence. This is an operator-selected template tracker, not an automatic object detector, re-identification model, or pose estimator; it can drift on occlusion, large scale changes, rotation, or visually repetitive footage.
 5. `PATCH /api/candidates/:candidateId` stores changed boundaries, review state and internal notes. Changing either boundary clears the previous tracking path and crop plan; track the selected subject again before rendering. The operator must explicitly approve before `POST /api/candidates/:candidateId/render` queues a render. Rendering requires a saved tracked crop plan for the requested ratio.
 6. The render job exposes FFmpeg timestamp-based progress. Before the export is recorded as complete, FFprobe checks dimensions, duration and required audio; FFmpeg fully decodes the output to validate readability. `GET /api/exports` lists validated files and `/api/exports/:exportId/file` supports byte ranges.
-7. `PATCH /api/projects/:projectId/rights` stores rights status and provenance metadata. Rights do not become valid through analysis or rendering; unknown/restricted and fair-use/fair-dealing-review items remain explicit human-review concerns. The engine has no publishing feature.
+7. `POST /api/sources/:sourceId/master-audio` queues a persistent `AUDIO_MASTER` job (states `AUDIO_QUEUED → ANALYSING_LOUDNESS → MASTERING → AUDIO_VALIDATING → EXPORTED`). Poll `GET /api/jobs/:jobId` for progress; cancel with `POST /api/jobs/:jobId/cancel`. When the job reaches `EXPORTED`, the project record contains an `AUDIO_MASTER` export with `masterUrl` and `distributionUrl` (`GET /api/audio-exports/:exportId/master` serves the WAV master, `/api/audio-exports/:exportId/distribution` the MP3 copy).
+8. `PATCH /api/projects/:projectId/rights` stores rights status and provenance metadata. Rights do not become valid through analysis or rendering; unknown/restricted and fair-use/fair-dealing-review items remain explicit human-review concerns. The engine has no publishing feature.
 
 Example command-line project creation and ingestion:
 
@@ -70,12 +77,13 @@ cd apps/engine
 node --test
 ```
 
-The unit tests cover profile weights, metadata constraints, boundary/scoring logic, state transitions, crop geometry, confidence warnings and actual template matching. The FFmpeg integration test generates synthetic black-and-white moving-shape footage with a sine audio track, then exercises project creation, streaming ingestion, FFprobe, visual/audio analysis, candidate creation, tracking, three crop aspects, review, three real renders, output decoding/metadata validation, byte-range downloads and persistence after store reload. Its actual output dimensions are checked for all three ratios.
+The unit tests cover profile weights, metadata constraints, boundary/scoring logic, state transitions (including the audio mastering states), crop geometry, confidence warnings and actual template matching. The FFmpeg integration test generates synthetic moving-subject footage with a sine audio track, then exercises project creation, streaming ingestion, FFprobe, visual/audio analysis, candidate creation, tracking, three crop aspects, review, three real renders, output decoding/metadata validation, byte-range downloads and persistence after store reload. Its actual output dimensions are checked for all three ratios. The audio suite (`test/audio.test.mjs`) covers stream detection, loudness measurement, synthetic mastering, WAV/MP3 rendering, output integrity, duration preservation, invalid input, cancellation, failed jobs and restart recovery against real FFmpeg runs.
 
 ## Current limitations
 
 - Project persistence is a local JSON store without user accounts, encryption-at-rest, multi-user locking or shared-project synchronization. Run only on a trusted local machine and back up the data directory.
 - The allowed-origin list, loopback binding and unique managed paths reduce local exposure but are not a substitute for an authenticated multi-user service.
 - The React project home and Clip Studio are connected to this API for local project creation, streaming upload, analysis, target marking, boundary edits, review, rights status and validated export download. Start the engine separately from the web app.
-- Heavy work runs as local child processes. Cancellation is available by job ID, but forcibly stopped FFmpeg tasks may leave partial files for later cleanup. If the engine restarts while a job is active, that persisted job is marked failed with a retry message; processing is not automatically resumed.
+- Heavy work runs as local child processes. Cancellation is available by job ID. A failed, cancelled or restart-interrupted render or mastering attempt records its output directory on the job (`attemptPath`, never exposed through the API); when no export record was persisted for that attempt, the partial output directory is deleted — in-process on failure/cancellation and again during restart recovery. Completed exports are never deleted, and cleanup failures never mask the original processing error. Processing is not automatically resumed after a restart.
 - Variable frame-rate media is probed and flagged; exact boundary behavior depends on FFmpeg’s decoder/timestamps. Proxy time mapping and alternate-output batch queueing are future work.
+- Audio mastering is post-production only: a fixed podcast preset (no de-essing, noise reduction or multiband dynamics), one active job per source, no live capture (see `docs/AUDIO_MASTERING.md`).
