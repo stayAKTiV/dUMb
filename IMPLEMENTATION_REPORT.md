@@ -186,3 +186,30 @@ Merge of `9147b02` (Build 02.1 head) into `feature/podcast-audio-mastering`, res
 
 - The engine remains a local single-operator service: no authentication, no multi-user isolation, remote processing not deployed (documented in `apps/engine/docs/MOBILE_ARCHITECTURE.md`).
 - `main` branch CI is red at `d6cad65` on windows-latest (`desktop:check` reports failure with no error in the captured cargo output; the identical desktop code passed windows-latest on Build 02.1 runs, and passed again on `eb2cd17` in run 49448879404 — evidence points to runner flakiness under concurrent cargo file-lock contention). Manual re-run via `workflow_dispatch` was refused for this session's GitHub App (HTTP 403).
+
+---
+
+# Blocker Remediation — audio race, partial-export cleanup, desktop CI (Build 03 integration branch)
+
+**Delivery status:** commits `4b9c4c2` and `a55380b` on `feature/podcast-audio-mastering`. Nothing merged, nothing deployed.
+
+## 1. Audio mastering state race (root cause and fix)
+
+CI run [49450101178](https://github.com/stayAKTiV/dUMb/actions/runs/49450101178) failed at head `7880636` with `Cannot read properties of undefined (reading 'integratedLufs')`: `runAudioMastering` published the terminal `EXPORTED` status before persisting `job.result` — the same defect `a8776d5` had fixed for render jobs, absent from the Build 03 mastering path (written on the pre-lock fork). Fix in `4b9c4c2`: the completed result and timestamp are persisted first; only then is `EXPORTED` published. The ordering contract is now asserted deterministically in **both** the audio mastering API test and the full production-chain test by recording store mutations; the new regression test was verified to fail against the unfixed ordering.
+
+## 2. Partial export cleanup
+
+Render and mastering attempts now record their output directory on the job record (`attemptPath`, stripped from all public API payloads). On failure or cancellation, when no export record was persisted for the attempt, the attempt directory is deleted. Restart recovery repeats the check for interrupted and terminal jobs, keyed by export-record id, so completed exports are never deleted and files of other jobs are never touched (fresh UUID per attempt). Cleanup failures are swallowed so the original processing error is never masked. Regression tests: render-failure cleanup (pipeline test), near-silent mastering failure cleanup, restart cleanup of an orphaned attempt directory, completed-export preservation across restart, and public-payload non-exposure of `attemptPath`.
+
+## 3. Desktop CI coverage
+
+`moon ci` only runs affected projects, so `apps/desktop` tasks never executed on any feature-branch CI run — every previous "cross-platform green" claim excluded the desktop shell. `bun-ci.yml` now runs `moon run desktop:check` and `moon run desktop:build` explicitly on all three platforms for every run.
+
+## 4. Windows desktop:check diagnosis (resolved)
+
+Run [49453526480](https://github.com/stayAKTiV/dUMb/actions/runs/49453526480) — the first run where desktop tasks executed everywhere — produced decisive evidence:
+
+- `desktop:check` **passed on Windows** (2m 20s) when executed sequentially, with zero cargo file-lock waits; on `main` at `d6cad65` it failed without any diagnostic output while running concurrently with `cargo build --release` on the shared target directory (14 file-lock contention events). The concurrent shared-target execution is the implicated mechanism; task serialization (`desktop:build` now depends on `desktop:check`) is the minimal correction supported by that evidence, applied in `a55380b`.
+- Separately, `desktop:build` failed moon's outputs validation on Windows (`task_runner::missing_outputs`): the declared output `/target/release/opencut-desktop` does not exist on Windows, where cargo emits `opencut-desktop.exe`. Fixed with the glob output `/target/release/opencut-desktop*`.
+
+After both fixes, run [49455974297](https://github.com/stayAKTiV/dUMb/actions/runs/49455974297) passed `ci (ubuntu-latest)` and — for the first time in repository history — `ci (windows-latest)` including both desktop tasks. `ci (macos-latest)` was cancelled by GitHub infrastructure before any step ran (queued ~15 minutes, zero steps logged); a re-run was refused for this session's GitHub App (`HTTP 403`), so the follow-up documentation commit re-triggers the full pipeline. macOS desktop check+build passed in run 49453526480.
