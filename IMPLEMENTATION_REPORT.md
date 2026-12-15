@@ -1,0 +1,108 @@
+# dUMb Intelligent Clipping Engine — implementation report
+
+**Delivery status:** Review-only pull request. The implementation is committed to `feature/intelligent-clipping-engine`. It has not been merged or deployed.
+
+## Repository and delivery
+
+- Repository: [stayAKTiV/dUMb](https://github.com/stayAKTiV/dUMb)
+- Verified base: `main` at `d6cad65b254c2fd4fc622e9293b6d7f59c2ed9e5`
+- Feature branch: `feature/intelligent-clipping-engine`
+- Implementation commit tested locally and by CI: `efff3d732673b55dd9ad4cf7cbcfa3902244c918`
+- Pull request: [#1 — feat: dUMb Intelligent Clipping Engine](https://github.com/stayAKTiV/dUMb/pull/1)
+- CI run: [GitHub Actions run 48977995904](https://github.com/stayAKTiV/dUMb/actions/runs/48977995904)
+
+This report is a follow-up documentation change. The implementation SHA above is the code head tested in the demo and CI; the PR branch advances by the report-only commit that adds this file.
+
+## Architecture and dependencies
+
+The processing engine is a local Node.js 22.12+ ES-module service. It binds to loopback, streams source uploads to disk, stores project and job state as an atomically replaced JSON document, and keeps source media and validated exports in separate managed paths. Its modules separate CLI startup, analysis and crop logic, media processing, HTTP APIs, and persistence. The React 19/Vite project home and Clip Studio use a typed client to create projects, upload media, analyze candidates, edit boundaries, select a target, record rights status, approve clips, and download validated exports.
+
+The engine invokes system `ffprobe` and `ffmpeg` as child processes with argument arrays, not a shell. Frame analysis samples scaled grayscale images and measures frame differences and sustained scene changes. Audio analysis measures one-second RMS energy. The ten profile configurations weight those measured signals; they do not identify semantic events. Tracking is an operator-selected grayscale image template matched against decoded frames. Crop plans smooth timestamped positions and report confidence or resolution warnings.
+
+No paid API, model weights, or new npm runtime dependencies were added. The engine uses Node built-ins and the repository’s existing web dependencies. The existing OpenCut MIT `LICENSE` and attribution were preserved. The repository’s existing FFmpeg 8.1.3 manifest is LGPL-2.1-or-later shared libraries only; it disables the FFmpeg programs and filters. The local runtime therefore requires separately installed system `ffmpeg` and `ffprobe`, whose licensing and codec support depend on the operator’s distribution.
+
+## Files added and modified
+
+**Added**
+
+- `apps/engine/README.md` — runtime, API, setup, test, and limitation documentation.
+- `apps/engine/moon.yml` and `apps/engine/package.json` — engine task definitions and package metadata.
+- `apps/engine/src/cli.mjs`, `core.mjs`, `media.mjs`, `server.mjs`, and `store.mjs` — local service, scoring, media processing, API, and persistence.
+- `apps/engine/test/core.test.mjs`, `pipeline.test.mjs`, and `server.test.mjs` — unit, media-pipeline, API, and recovery coverage.
+- `apps/web/src/lib/dumb-engine.ts` — typed engine client and API contracts.
+- `apps/web/src/styles/dumb.css` — production-workstation and responsive styling.
+- `demo/dumb-clipping-e2e.png` and `demo/dumb-clipping-mobile.png` — workflow screenshots.
+- `IMPLEMENTATION_REPORT.md` — this handover report.
+
+**Modified**
+
+- `README.md` — adds engine setup information while retaining the existing project documentation.
+- `apps/web/src/routeTree.gen.ts` and `apps/web/src/routes/__root.tsx` — route integration and stylesheet inclusion.
+- `apps/web/src/routes/index.tsx` — project creation, profile selection, and export overview.
+- `apps/web/src/routes/editor.tsx` — ingestion, analysis, review, tracking, rights, and export workflow.
+
+## Implemented and verified
+
+- Ten configurable content profiles: wildlife, comedy, animation, action, anime, boxing, biography, horror TV, horror film, and football.
+- Streaming media ingestion and FFprobe metadata validation. Audio is optional; accepted codecs depend on the locally installed FFmpeg build.
+- Measured grayscale-frame difference, sustained scene-change, and one-second audio-energy signals. Candidate records include profile-weighted scores and signal contributions.
+- Candidate review with editable boundaries, explicit approval, internal notes, and persisted rights/provenance fields.
+- Operator-selected template tracking, crop plans for 9:16, 1:1, and 16:9, smoothing, and confidence/resolution warnings.
+- Real MP4 rendering through FFmpeg. The engine probes metadata and fully decodes an output before recording it as exported.
+- Local project/job persistence, project-scoped job listing, UI reconnection after reload, and recovery that marks interrupted jobs failed with a retry message.
+- Loopback binding, exact-origin CORS allowlisting, safe media paths, byte-range delivery, and regression tests for crop-plan invalidation and job recovery.
+- Responsive project home and Clip Studio. At a 390 px browser viewport, the workflow had no horizontal overflow.
+
+## Implemented but only partly verified
+
+The real-media pipeline passed locally with synthetic footage. The hosted Ubuntu, Windows, and macOS jobs did not execute that integration test because at least one required system executable (`ffmpeg` or `ffprobe`) was unavailable to the test’s prerequisite check on each runner. The other engine tests passed on all three platforms. Thus, hosted CI verifies the test suite and existing matrix jobs, but does not verify FFmpeg rendering across those operating systems.
+
+The browser end-to-end demo uses a small synthetic source. It verifies the implemented workflow, not arbitrary codecs, long-duration media, or all production conditions. Input codec support depends on the local FFmpeg build. Variable-frame-rate media is probed and flagged, but exact boundary behavior depends on FFmpeg timestamps.
+
+## Test commands and results
+
+| Check | Result |
+|---|---|
+| `cd apps/engine && node --test` with local FFmpeg/FFprobe | 12/12 passed, including the real media pipeline and three output ratios |
+| `cd apps/web && ./node_modules/.bin/tsc --noEmit` | Passed |
+| `cd apps/web && ./node_modules/.bin/vitest run` | 4/4 passed |
+| `cd apps/web && ./node_modules/.bin/vite build` | Client and SSR builds passed |
+| `git diff --check` | Passed |
+| Secret-pattern scan | No credentials found |
+| Chromium end-to-end workflow | Passed; no browser errors |
+| Chromium responsive check at 390 px | Passed; document width 390 px, preview width 362 px |
+| Export FFprobe and full FFmpeg decode | Passed |
+
+The Chromium workflow covered project creation, upload, metadata inspection, analysis, candidate review, boundary adjustment, target selection and tracking, 9:16 framing, approval, render, download, and reopening persisted job status. The engine suite also covers all three aspect-ratio outputs, persistence, CORS, media range handling, boundary invalidation, and restart recovery.
+
+The manually dispatched [CI matrix run](https://github.com/stayAKTiV/dUMb/actions/runs/48977995904) used the tested implementation SHA and completed successfully on all platforms. Each platform reported 12 engine tests: 11 passed, 1 skipped, and 0 failed. The skipped test is the real FFmpeg media pipeline. Its test guard requires both `ffmpeg` and `ffprobe`; the guard skipped it on Ubuntu, Windows, and macOS. The test passed locally with both tools installed. This `workflow_dispatch` run is not shown as a pull-request status check; the PR status-check rollup was empty when inspected.
+
+## Demonstration evidence
+
+- Desktop workflow: [demo/dumb-clipping-e2e.png](demo/dumb-clipping-e2e.png)
+- Mobile Clip Studio: [demo/dumb-clipping-mobile.png](demo/dumb-clipping-mobile.png)
+
+The synthetic source was 8 seconds, 320×180, H.264/AAC. Analysis processed 8 grayscale samples and 8 one-second audio windows, found no sustained scene changes, and created one candidate. The operator marked a target and tracking produced 16 template keyframes at 2 fps with reported confidence of 1.0. The approved 9:16 export was H.264 at 1080×1920 and 24 fps, with AAC at 48 kHz mono. It was 7.958333 seconds and 165,205 bytes. FFprobe checks and a complete FFmpeg decode passed.
+
+## Partial and unimplemented scope
+
+The implementation does not include automatic subject detection, body or pose estimation, full-body tracking, multi-subject identity continuity, re-identification, animal or sports-object detectors, or semantic recognition of speech, laughter, applause, speakers, actions, or events. It does not claim virality. The template tracker follows one operator-selected grayscale patch and can drift under occlusion, rotation, scale changes, or repetitive visuals.
+
+The requested nine specialized framing modes are not implemented as independent modes. The current crop planner follows a single selected template and creates fixed-size aspect-correct crops. Proxy generation, batch rendering of multiple approved clips, multi-ratio render queues, and robust automatic resumption after a process restart are also future work. The local JSON store has no authentication, encryption at rest, multi-user locking, or project synchronization. Cancellation may leave partial files for cleanup.
+
+Rights and provenance are operator-supplied. Technical export does not establish permission to publish. Unknown, restricted, fair-use-review, and fair-dealing-review states remain human review concerns; the engine has no publishing feature.
+
+No software defect was observed in the exercised synthetic workflow. The CI FFmpeg skip is a cross-platform verification gap, not a passing cross-platform render test.
+
+## Local setup
+
+1. Install Node.js 22.12 or newer and system `ffmpeg`/`ffprobe` on `PATH`.
+2. From the repository root, start the engine with `moon run engine:dev` and the web app with `moon run web:dev` in separate terminals.
+3. Open `http://localhost:5173`. The engine defaults to `http://127.0.0.1:8788`; its data directory defaults to `~/.dumb/intelligent-clipping`.
+4. Create a project, choose a profile, upload a video, review the generated candidate, select and track a visible target, generate the crop plan, approve, and render.
+
+The engine can also be started directly with `cd apps/engine && node src/cli.mjs`. Configuration options and API details are in [apps/engine/README.md](apps/engine/README.md).
+
+## Recommended next engineering phase
+
+First, install and verify `ffmpeg` and `ffprobe` in each CI matrix environment so the real ingestion, analysis, tracking, and render integration test runs on Ubuntu, Windows, and macOS instead of skipping. Then add a model-adapter boundary for body-aware and non-human subject detection. Select any model only after verifying licensing, distribution terms, package size, and CPU/runtime requirements, and test it on authorized human, animation, wildlife, and sports footage before claiming support.

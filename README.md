@@ -76,3 +76,9 @@ Want your logo here? Reach out at [sponsor@opencut.app](mailto:sponsor@opencut.a
 ## License
 
 [MIT](LICENSE)
+
+## dUMb Intelligent Clipping Engine
+
+This feature branch adds a separate local-first clipping runtime. It uses the system FFmpeg and FFprobe executables, stores projects on the operator’s machine, and exposes the React project workspace and Clip Studio through the local API.
+
+Start `moon run engine:dev` and `moon run web:dev` in separate terminals. Automatic person detection requires installing the pinned MoveNet model once with `cd apps/engine && npm ci && node src/vision/install-model.mjs`; the weights stay outside the repository. See [the engine setup, workflow, tests and limitations](apps/engine/README.md). The existing [synthetic-footage workflow screenshot](demo/dumb-clipping-e2e.png) predates the real-model integration.
