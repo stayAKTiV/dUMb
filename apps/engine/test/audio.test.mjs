@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, stat, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -155,6 +155,17 @@ test('audio mastering API: jobs, exports, downloads, failure, cancellation and r
   const base = `http://127.0.0.1:${address.port}`;
   t.after(() => new Promise((resolve) => server.close(resolve)));
 
+  const jobMutations = [];
+  const originalMutateJob = store.mutateJob.bind(store);
+  store.mutateJob = (jobId, mutator) => originalMutateJob(jobId, (job) => {
+    const statusBefore = job.status;
+    const resultBefore = job.result;
+    const outcome = mutator(job);
+    if (job.status !== statusBefore) jobMutations.push({ id: jobId, kind: 'status', value: job.status });
+    if (job.result !== resultBefore && job.result !== undefined) jobMutations.push({ id: jobId, kind: 'result' });
+    return outcome;
+  });
+
   const api = async (path, options = {}) => {
     const response = await fetch(`${base}${path}`, options);
     const body = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null;
@@ -197,6 +208,12 @@ test('audio mastering API: jobs, exports, downloads, failure, cancellation and r
   assert.equal(job.status, 'EXPORTED');
   assert.ok(job.result.exportId);
   const exportId = job.result.exportId;
+  const masteringMutations = jobMutations.filter((event) => event.id === job.id);
+  const masteringResultIndex = masteringMutations.findIndex((event) => event.kind === 'result');
+  const masteringExportedIndex = masteringMutations.findIndex((event) => event.kind === 'status' && event.value === 'EXPORTED');
+  assert.ok(masteringResultIndex !== -1, 'the mastering result must be persisted');
+  assert.ok(masteringExportedIndex !== -1, 'the terminal EXPORTED status must be recorded');
+  assert.ok(masteringResultIndex < masteringExportedIndex, 'the result must be persisted before the EXPORTED status is published');
 
   const projectAfter = await api(`/api/projects/${projectId}`);
   const audioRecord = projectAfter.body.project.exports.find((asset) => asset.kind === 'AUDIO_MASTER');
@@ -234,6 +251,20 @@ test('audio mastering API: jobs, exports, downloads, failure, cancellation and r
   const failedJob = await waitForJob(failedStart.body.job.id, { expectFailure: true });
   assert.match(failedJob.error ?? '', /no audio stream/i);
 
+  const nearSilent = join(workspace, 'near-silent.mp4');
+  generateAudioFixture(nearSilent, { withVideo: true, duration: 4, volume: '-120dB' });
+  const nearSilentIngest = await api(`/api/projects/${projectId}/sources`, { method: 'POST', headers: { 'content-type': 'video/mp4', 'x-file-name': 'near-silent.mp4' }, body: await readFile(nearSilent) });
+  const nearSilentSourceId = nearSilentIngest.body.source.id;
+  const exportsBeforeFailure = (await store.getProject(projectId)).exports.length;
+  const unusableStart = await api(`/api/sources/${nearSilentSourceId}/master-audio`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) });
+  const unusableJob = await waitForJob(unusableStart.body.job.id, { expectFailure: true });
+  assert.match(unusableJob.error ?? '', /unusable|silent/i, 'loudness analysis must reject unusable audio');
+  const unusableRecord = await store.getJob(unusableJob.id);
+  assert.equal(Object.hasOwn(unusableJob, 'attemptPath'), false, 'the public job payload must not expose the attempt path');
+  assert.ok(unusableRecord.attemptPath, 'a failed mastering attempt must record its attempt directory');
+  await assert.rejects(stat(unusableRecord.attemptPath), { code: 'ENOENT' }, 'partial mastering output must be cleaned up');
+  assert.equal((await store.getProject(projectId)).exports.length, exportsBeforeFailure, 'a failed attempt must not add export records');
+
   const queuedJob = { id: '00000000-0000-4000-8000-00000000a001', kind: 'AUDIO_MASTER', projectId, sourceId, status: 'MASTERING', progress: 40, message: 'Mastering', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
   await store.addJob(queuedJob);
   const cancel = await api(`/api/jobs/${queuedJob.id}/cancel`, { method: 'POST' });
@@ -242,7 +273,17 @@ test('audio mastering API: jobs, exports, downloads, failure, cancellation and r
   assert.equal(cancelled.status, 'CANCELLED');
 
   const interruptedJob = { id: '00000000-0000-4000-8000-00000000a002', kind: 'AUDIO_MASTER', projectId, sourceId, status: 'ANALYSING_LOUDNESS', progress: 15, message: 'Measuring loudness', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  const orphanAttemptDir = join(dataDir, 'projects', projectId, 'exports', '00000000-0000-4000-8000-00000000a0ff');
+  await mkdir(orphanAttemptDir, { recursive: true });
+  await writeFile(join(orphanAttemptDir, 'partial-master.wav'), 'partial');
+  interruptedJob.attemptPath = orphanAttemptDir;
   await store.addJob(interruptedJob);
+
+  const completedExportDir = join(dataDir, 'projects', projectId, 'exports', exportId);
+  assert.ok((await stat(completedExportDir)).isDirectory(), 'the completed export directory must exist before restart');
+  const completedExportJob = { id: '00000000-0000-4000-8000-00000000a003', kind: 'AUDIO_MASTER', projectId, sourceId, status: 'MASTERING', progress: 60, message: 'Mastering', attemptPath: completedExportDir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  await store.addJob(completedExportJob);
+
   await new Promise((resolve) => server.close(resolve));
   const recovered = await createEngineServer({ dataDir });
   const cancelledAfterRestart = await recovered.store.getJob(queuedJob.id);
@@ -250,5 +291,11 @@ test('audio mastering API: jobs, exports, downloads, failure, cancellation and r
   const recoveredJob = await recovered.store.getJob(interruptedJob.id);
   assert.equal(recoveredJob.status, 'FAILED', 'an interrupted mastering job must be recovered as failed after restart');
   assert.match(recoveredJob.message ?? '', /restart|retry/i);
+  assert.equal(recoveredJob.attemptPath, undefined, 'recovery must clear the cleaned attempt path');
+  await assert.rejects(stat(orphanAttemptDir), { code: 'ENOENT' }, 'recovery must remove a partial attempt directory');
+  const preservedJob = await recovered.store.getJob(completedExportJob.id);
+  assert.equal(preservedJob.status, 'FAILED', 'an interrupted job is recovered as failed regardless of attempt state');
+  assert.equal(preservedJob.attemptPath, completedExportDir, 'recovery must retain the attempt path of a persisted export');
+  assert.ok((await stat(completedExportDir)).isDirectory(), 'recovery must never delete a completed export directory');
   await new Promise((resolve) => recovered.server.close(resolve));
 });

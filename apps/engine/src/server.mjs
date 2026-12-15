@@ -2,7 +2,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve, basename, sep } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { generateCandidates, generateCropPlan, PROFILES, canTransition, normalizeAspect } from './core.mjs';
@@ -78,6 +78,15 @@ function contentDisposition(name, kind = 'attachment') {
 
 function fail(message, statusCode = 400) { throw Object.assign(new Error(message), { statusCode }); }
 
+// Remove one render/mastering attempt directory. A failed or cancelled attempt's
+// partial output has no export record and belongs to no other job (fresh UUID per
+// attempt); cleanup failures are swallowed so the original error is never masked.
+async function discardAttempt(dirPath) {
+  if (!dirPath) return;
+  try { await rm(resolve(dirPath), { recursive: true, force: true }); }
+  catch { /* the processing error that triggered cleanup takes priority */ }
+}
+
 function mediaContentType(name) {
   return {
     '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
@@ -131,21 +140,29 @@ function setJobState(job, state, progress, message) {
 }
 
 function createPublicJob(job) {
-  const { errorPath, ...safe } = job;
+  const { errorPath, attemptPath, ...safe } = job;
   return safe;
 }
 
 export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DATA_DIR ?? join(process.env.HOME ?? process.cwd(), '.dumb', 'intelligent-clipping'), maxUploadBytes = Number(process.env.DUMB_ENGINE_MAX_UPLOAD_BYTES ?? 20 * 1024 ** 3), allowedOrigins = configuredOrigins() } = {}) {
   const root = resolve(dataDir);
   const store = await new JsonStore(root).init();
+  const persistedExportIds = new Set((await store.listProjects()).flatMap((project) => project.exports.map((asset) => asset.id)));
   for (const job of await store.listJobs()) {
-    if (!INCOMPLETE_JOB_STATES.has(job.status)) continue;
-    await store.mutateJob(job.id, (record) => {
-      record.status = 'FAILED';
-      record.message = 'Interrupted by local engine restart; retry this operation from the project.';
-      record.error = 'The local processing worker stopped before this job completed.';
-      record.updatedAt = new Date().toISOString();
-    });
+    if (INCOMPLETE_JOB_STATES.has(job.status)) {
+      await store.mutateJob(job.id, (record) => {
+        record.status = 'FAILED';
+        record.message = 'Interrupted by local engine restart; retry this operation from the project.';
+        record.error = 'The local processing worker stopped before this job completed.';
+        record.updatedAt = new Date().toISOString();
+      });
+    }
+    if (!job.attemptPath) continue;
+    const resolvedAttempt = resolve(job.attemptPath);
+    if (persistedExportIds.has(basename(resolvedAttempt))) continue;
+    if (!resolvedAttempt.startsWith(root + sep)) continue;
+    await discardAttempt(job.attemptPath);
+    await store.mutateJob(job.id, (record) => { delete record.attemptPath; }).catch(() => {});
   }
   const active = new Map();
   const server = createHttpServer((request, response) => {
@@ -337,6 +354,8 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
   async function runAudioMastering(job, config) {
     const controller = new AbortController();
     active.set(job.id, controller);
+    let attemptDir = null;
+    let persisted = false;
     try {
       const located = await store.findSource(job.sourceId);
       if (!located) fail('Source not found', 404);
@@ -346,6 +365,8 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
       if (!streams.hasAudio) fail('This source contains no audio stream to master.', 422);
       const outputId = randomUUID();
       const paths = sourcePaths(project.id, source.id, sourceExtension(source.originalFilename));
+      attemptDir = join(paths.exports, outputId);
+      await store.mutateJob(job.id, (record) => { record.attemptPath = attemptDir; }).catch(() => {});
       const baseName = sanitizeFilename(project.name);
       const masterName = `${baseName}-podcast-master-48k24-${outputId.slice(0, 8)}.wav`;
       const distributionName = `${baseName}-podcast-distribution-192k-${outputId.slice(0, 8)}.mp3`;
@@ -378,20 +399,25 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         validatedAt: result.completedAt, createdAt: new Date().toISOString(), rightsStatus: project.rights.status,
       };
       await store.mutateProject(project.id, (record) => { record.exports.push(exportRecord); });
+      persisted = true;
       await store.mutateSource(source.id, (record) => {
         record.state = 'EXPORTED';
         record.exports ??= [];
         record.exports.push(outputId);
       });
       await setProgress(job.id, 'AUDIO_VALIDATING', 96, 'Master and distribution copy decoded, measured and validated.');
-      await setProgress(job.id, 'EXPORTED', 100, `Mastered audio verified at ${result.master.verification.inputI.toFixed(1)} LUFS / ${result.master.verification.inputTp.toFixed(1)} dBTP; export is ready.`);
+      // Persist the result before the terminal EXPORTED status: a client polling for
+      // EXPORTED must never observe the status without its result payload.
       await store.mutateJob(job.id, (record) => {
         record.completedAt = new Date().toISOString();
         record.result = { exportId: outputId, masterUrl: `/api/audio-exports/${outputId}/master`, distributionUrl: `/api/audio-exports/${outputId}/distribution`, integratedLufs: result.master.verification.inputI, truePeakDbtp: result.master.verification.inputTp, loudnessRange: result.master.verification.inputLra, duration: result.master.metadata.duration };
       });
+      await setProgress(job.id, 'EXPORTED', 100, `Mastered audio verified at ${result.master.verification.inputI.toFixed(1)} LUFS / ${result.master.verification.inputTp.toFixed(1)} dBTP; export is ready.`);
     } catch (error) {
       const current = await store.getJob(job.id);
-      if (current?.status === 'CANCELLED' || controller.signal.aborted) return;
+      const cancelled = current?.status === 'CANCELLED' || controller.signal.aborted;
+      if (!persisted) await discardAttempt(attemptDir);
+      if (cancelled) return;
       await store.mutateJob(job.id, (record) => { record.status = 'FAILED'; record.error = error.message; record.message = 'Audio mastering failed'; record.updatedAt = new Date().toISOString(); }).catch(() => {});
       await store.mutateSource(job.sourceId, (source) => { source.state = 'FAILED'; source.failure = error.message; }).catch(() => {});
     } finally { active.delete(job.id); }
@@ -400,6 +426,8 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
   async function runRender(job, candidateId, aspect) {
     const controller = new AbortController();
     active.set(job.id, controller);
+    let attemptDir = null;
+    let persisted = false;
     try {
       const located = await store.findSource(job.sourceId);
       const candidate = located?.source.candidates.find((item) => item.id === candidateId);
@@ -407,6 +435,8 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
       await setProgress(job.id, 'RENDERING', 5, 'Encoding the approved clip with FFmpeg.');
       const outputId = randomUUID();
       const paths = sourcePaths(located.project.id, located.source.id, sourceExtension(located.source.originalFilename));
+      attemptDir = join(paths.exports, outputId);
+      await store.mutateJob(job.id, (record) => { record.attemptPath = attemptDir; }).catch(() => {});
       const fileName = `${sanitizeFilename(located.project.name)}-${Math.round(candidate.start)}s-${aspect.replace(':', 'x')}-${outputId.slice(0, 8)}.mp4`;
       const outputPath = join(paths.exports, outputId, fileName);
       const result = await renderClip({
@@ -421,6 +451,7 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         metadata: result.metadata, validatedAt: result.validatedAt, createdAt: new Date().toISOString(), rightsStatus: located.project.rights.status,
       };
       await store.mutateProject(located.project.id, (project) => { project.exports.push(exportRecord); });
+      persisted = true;
       await store.mutateSource(located.source.id, (source) => {
         source.state = 'EXPORTED';
         source.exports ??= [];
@@ -433,7 +464,9 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
       await setProgress(job.id, 'EXPORTED', 100, 'Output decoded and validated; export is ready.');
     } catch (error) {
       const current = await store.getJob(job.id);
-      if (current?.status === 'CANCELLED' || controller.signal.aborted) return;
+      const cancelled = current?.status === 'CANCELLED' || controller.signal.aborted;
+      if (!persisted) await discardAttempt(attemptDir);
+      if (cancelled) return;
       await store.mutateJob(job.id, (record) => { record.status = 'FAILED'; record.error = error.message; record.message = 'Render or validation failed'; record.updatedAt = new Date().toISOString(); }).catch(() => {});
     } finally { active.delete(job.id); }
   }

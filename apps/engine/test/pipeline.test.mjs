@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -17,6 +17,17 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
   const { server, store } = await createEngineServer({ dataDir, maxUploadBytes: 50 * 1024 * 1024 });
   const address = await listenEngine(server, '127.0.0.1', 0);
   const base = `http://127.0.0.1:${address.port}`;
+
+  const jobMutations = [];
+  const originalMutateJob = store.mutateJob.bind(store);
+  store.mutateJob = (jobId, mutator) => originalMutateJob(jobId, (job) => {
+    const statusBefore = job.status;
+    const resultBefore = job.result;
+    const outcome = mutator(job);
+    if (job.status !== statusBefore) jobMutations.push({ id: jobId, kind: 'status', value: job.status });
+    if (job.result !== resultBefore && job.result !== undefined) jobMutations.push({ id: jobId, kind: 'result' });
+    return outcome;
+  });
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
     await rm(workspace, { recursive: true, force: true });
@@ -151,6 +162,26 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
     assert.equal(response.status, 206);
     assert.ok((await response.arrayBuffer()).byteLength > 0);
   }
+  const masteringMutations = jobMutations.filter((event) => event.id === masteringQueued.job.id);
+  const masteringResultIndex = masteringMutations.findIndex((event) => event.kind === 'result');
+  const masteringExportedIndex = masteringMutations.findIndex((event) => event.kind === 'status' && event.value === 'EXPORTED');
+  assert.ok(masteringResultIndex !== -1, 'the mastering result must be persisted');
+  assert.ok(masteringExportedIndex !== -1, 'the terminal EXPORTED status must be recorded');
+  assert.ok(masteringResultIndex < masteringExportedIndex, 'the result must be persisted before the EXPORTED status is published');
+
+  const sourcePathBefore = (await store.findSource(source.id)).source.filePath;
+  await store.mutateSource(source.id, (record) => { record.filePath = join(workspace, 'missing-for-render.mp4'); });
+  const { body: failedRenderQueued } = await api(`/api/candidates/${candidateId}/render`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ aspect: '16:9' }),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  const failedRender = await store.getJob(failedRenderQueued.job.id);
+  assert.equal(failedRender.status, 'FAILED');
+  assert.ok(failedRender.attemptPath, 'a failed render must record its attempt directory');
+  await assert.rejects(stat(failedRender.attemptPath), { code: 'ENOENT' }, 'partial render output must be cleaned up');
+  const failedRenderExports = (await store.getProject(projectId)).exports.filter((asset) => asset.candidateId === candidateId);
+  assert.equal(failedRenderExports.length, 3, 'a failed attempt must not add export records');
+  await store.mutateSource(source.id, (record) => { record.filePath = sourcePathBefore; });
 
   const originalFilePath = (await store.findSource(source.id)).source.filePath;
   await store.mutateSource(source.id, (record) => { record.filePath = join(workspace, 'missing-source.mp4'); });

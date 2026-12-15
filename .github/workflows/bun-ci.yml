@@ -94,3 +94,12 @@ jobs:
 
       - name: Run CI
         run: moon ci
+
+      # moon ci only runs affected projects, so a change outside apps/desktop
+      # skips the desktop tasks entirely — they never executed on the
+      # feature-branch CI runs. Compile-check and build the desktop shell
+      # explicitly on every supported platform.
+      - name: Desktop verification (always)
+        run: |
+          moon run desktop:check
+          moon run desktop:build
