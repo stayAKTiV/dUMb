@@ -77,6 +77,8 @@ test('template matching follows a visible object and calculates confidence', () 
 
 test('the processing state machine rejects skipped or invalid transitions', () => {
   assert.equal(canTransition('INGESTED', 'PROBING'), true);
+  assert.equal(canTransition('ANALYSING', 'GENERATING_CANDIDATES'), true);
+  assert.equal(canTransition('DETECTING_SUBJECTS', 'READY_FOR_REVIEW'), true);
   assert.equal(canTransition('RENDERING', 'VALIDATING'), true);
   assert.equal(canTransition('VALIDATING', 'EXPORTED'), true);
   assert.equal(canTransition('INGESTED', 'EXPORTED'), false);

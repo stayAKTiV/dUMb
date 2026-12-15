@@ -22,12 +22,51 @@ export type MediaMetadata = {
 }
 
 export type TrackingPoint = { time: number; x: number; y: number; width: number; height: number; confidence: number }
+export type FramingMode = 'full_body_follow' | 'performer_follow'
+export type SubjectObservation = {
+  timestamp: number
+  trackId: string
+  subjectClass: 'person'
+  boundingBox: { x: number; y: number; width: number; height: number }
+  bodyEnvelope?: { x: number; y: number; width: number; height: number; complete: boolean; visibleLandmarks?: number }
+  confidence: number
+  visibility: 'visible' | 'partial' | 'occluded' | 'lost'
+  pose?: { landmarks: Array<{ name: string; x: number; y: number; confidence: number }> }
+  source: 'automatic' | 'manual' | 'template'
+  model?: string
+  predicted?: boolean
+  warnings?: string[]
+}
+export type SubjectTrack = {
+  trackId: string
+  subjectClass: 'person'
+  state: string
+  identityUncertain: boolean
+  visibleFrames: number
+  meanConfidence: number
+  observations: SubjectObservation[]
+  warnings: string[]
+}
+export type SubjectDetection = {
+  modelId: string
+  modelVersion: string
+  modelLicense: string
+  sampleFps: number
+  sampleCount: number
+  coordinateSystem: 'normalized_to_source_frame'
+  tracks: SubjectTrack[]
+  warnings: string[]
+  generatedAt: string
+}
 export type CropPlan = {
   aspect: string
   cropWidth: number
   cropHeight: number
   keyframes: Array<{ time: number; x: number; y: number; width: number; height: number; confidence: number }>
   warnings: string[]
+  source?: 'automatic'
+  trackId?: string
+  mode?: FramingMode | string
 }
 
 export type Candidate = {
@@ -47,6 +86,9 @@ export type Candidate = {
   aspect?: string
   trackingConfidence: number | null
   track?: { method: string; keyframes: TrackingPoint[]; meanConfidence: number; warnings: string[] }
+  subjectDetection?: SubjectDetection
+  selectedSubjectTrackId?: string
+  framingMode?: FramingMode
   cropPlan?: CropPlan
   cropWarnings?: string[]
 }

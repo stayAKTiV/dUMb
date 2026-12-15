@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { generateCandidates, generateCropPlan, PROFILES, canTransition, normalizeAspect } from './core.mjs';
 import { analyzeMedia, generatePoster, probeMedia, renderClip, sourceExtension, trackManualSubject } from './media.mjs';
 import { JsonStore, publicProject } from './store.mjs';
+import { buildObservationCropPlan, detectVideoSubjects } from './vision/index.mjs';
 
 const RIGHTS = new Set(['ORIGINAL', 'LICENSED', 'AUTHORIZED', 'PUBLIC_DOMAIN', 'CREATIVE_COMMONS', 'FAIR_USE_REVIEW', 'FAIR_DEALING_REVIEW', 'UNKNOWN', 'RESTRICTED']);
 const HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
@@ -131,9 +132,12 @@ function createPublicJob(job) {
   return safe;
 }
 
-export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DATA_DIR ?? join(process.env.HOME ?? process.cwd(), '.dumb', 'intelligent-clipping'), maxUploadBytes = Number(process.env.DUMB_ENGINE_MAX_UPLOAD_BYTES ?? 20 * 1024 ** 3), allowedOrigins = configuredOrigins() } = {}) {
+export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DATA_DIR ?? join(process.env.HOME ?? process.cwd(), '.dumb', 'intelligent-clipping'), maxUploadBytes = Number(process.env.DUMB_ENGINE_MAX_UPLOAD_BYTES ?? 20 * 1024 ** 3), allowedOrigins = configuredOrigins(), vision = {} } = {}) {
   const root = resolve(dataDir);
   const store = await new JsonStore(root).init();
+  const detectSubjects = vision.detectVideoSubjects ?? detectVideoSubjects;
+  const trackSubject = vision.trackManualSubject ?? trackManualSubject;
+  const planObservationCrop = vision.buildObservationCropPlan ?? buildObservationCropPlan;
   for (const job of await store.listJobs()) {
     if (!INCOMPLETE_JOB_STATES.has(job.status)) continue;
     await store.mutateJob(job.id, (record) => {
@@ -165,6 +169,29 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
     await store.mutateJob(jobId, (job) => setJobState(job, state, progress, message));
   }
 
+  async function cancelStaleJob(jobId, message) {
+    await store.mutateJob(jobId, (job) => {
+      if (job.status === 'CANCELLED' || ['FAILED', 'READY_FOR_REVIEW', 'EXPORTED'].includes(job.status)) return;
+      job.status = 'CANCELLED';
+      job.message = message;
+      job.completedAt = new Date().toISOString();
+    });
+  }
+
+  async function cancelCandidateWork(sourceId, candidateId, message) {
+    const jobs = await store.listJobs({ sourceId });
+    for (const job of jobs) {
+      if (job.candidateId !== candidateId || !['AUTO_DETECTION', 'TRACKING', 'RENDER'].includes(job.kind) || !INCOMPLETE_JOB_STATES.has(job.status)) continue;
+      active.get(job.id)?.abort();
+      await store.mutateJob(job.id, (record) => {
+        if (!INCOMPLETE_JOB_STATES.has(record.status)) return;
+        record.status = 'CANCELLED';
+        record.message = message;
+        record.completedAt = new Date().toISOString();
+      });
+    }
+  }
+
   async function runAnalysis(job) {
     const controller = new AbortController();
     active.set(job.id, controller);
@@ -182,7 +209,7 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         signal: controller.signal,
         onProgress: ({ progress, message }) => { void setProgress(job.id, 'ANALYSING', progress, message); },
       });
-      await setProgress(job.id, 'DETECTING_SUBJECTS', 80, 'Automatic detector adapters are unavailable; manual target selection is supported.');
+      await setProgress(job.id, 'GENERATING_CANDIDATES', 80, 'Scoring measured source signals; automatic person detection is available per candidate in Clip Studio.');
       await setProgress(job.id, 'GENERATING_CANDIDATES', 87, 'Scoring actual sampled signals with the selected content profile.');
       const candidates = generateCandidates({
         sourceId: source.id, duration: metadata.duration, profile: project.profile, signals: analysis.signals,
@@ -207,16 +234,23 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
     } finally { active.delete(job.id); }
   }
 
-  async function runTracking(job, candidateId, region, seedTime, aspect) {
+  async function runTracking(job, candidateId, region, seedTime, aspect, requestedRange, startingAspect) {
     const controller = new AbortController();
     active.set(job.id, controller);
     try {
       const located = await store.findSource(job.sourceId);
       const candidate = located?.source.candidates.find((item) => item.id === candidateId);
       if (!located || !candidate) fail('Candidate not found', 404);
+      const range = requestedRange ?? { start: candidate.start, end: candidate.end };
+      const activeJob = await store.getJob(job.id);
+      if (activeJob?.status === 'CANCELLED' || controller.signal.aborted) return;
+      if (candidate.start !== range.start || candidate.end !== range.end) {
+        await cancelStaleJob(job.id, 'Candidate boundaries changed before tracking began; start tracking again.');
+        return;
+      }
       await setProgress(job.id, 'TRACKING', 3, 'Matching the operator-selected grayscale template across decoded frames.');
-      const track = await trackManualSubject(located.source.filePath, {
-        region, seedTime, start: candidate.start, end: candidate.end,
+      const track = await trackSubject(located.source.filePath, {
+        region, seedTime, start: range.start, end: range.end,
         sourceWidth: located.source.metadata.width, sourceHeight: located.source.metadata.height,
         signal: controller.signal,
         onProgress: ({ progress, message }) => { void setJobProgress(job.id, progress, message); },
@@ -224,20 +258,77 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
       const plan = generateCropPlan(track.keyframes, {
         sourceWidth: located.source.metadata.width, sourceHeight: located.source.metadata.height, aspect, mode: 'single_subject_follow',
       });
-      await store.mutateSource(job.sourceId, (source) => {
-        const target = source.candidates.find((item) => item.id === candidateId);
+      let committed = false;
+      await store.update((state) => {
+        const project = state.projects.find((item) => item.sources.some((source) => source.id === job.sourceId));
+        const source = project?.sources.find((item) => item.id === job.sourceId);
+        const target = source?.candidates.find((item) => item.id === candidateId);
+        const currentJob = state.jobs.find((item) => item.id === job.id);
+        if (!target || !currentJob || currentJob.status === 'CANCELLED' || controller.signal.aborted || target.start !== range.start || target.end !== range.end || (target.aspect !== startingAspect && target.aspect !== aspect)) return;
         target.track = track;
         target.cropPlan = plan;
         target.aspect = aspect;
         target.trackingConfidence = track.meanConfidence;
         target.cropWarnings = [...track.warnings, ...plan.warnings];
+        setJobState(currentJob, 'READY_FOR_REVIEW', 100, `Tracked ${track.keyframes.length} decoded frames; mean template confidence ${Math.round(track.meanConfidence * 100)}%.`);
+        currentJob.result = { candidateId, keyframes: track.keyframes.length, meanConfidence: track.meanConfidence };
+        currentJob.completedAt = new Date().toISOString();
+        committed = true;
       });
-      await setProgress(job.id, 'READY_FOR_REVIEW', 100, `Tracked ${track.keyframes.length} decoded frames; mean template confidence ${Math.round(track.meanConfidence * 100)}%.`);
-      await store.mutateJob(job.id, (record) => { record.result = { candidateId, keyframes: track.keyframes.length, meanConfidence: track.meanConfidence }; record.completedAt = new Date().toISOString(); });
+      if (!committed && !controller.signal.aborted) await cancelStaleJob(job.id, 'Candidate boundaries or framing changed during tracking; start tracking again.');
     } catch (error) {
       const current = await store.getJob(job.id);
       if (current?.status === 'CANCELLED' || controller.signal.aborted) return;
       await store.mutateJob(job.id, (record) => { record.status = 'FAILED'; record.error = error.message; record.message = 'Tracking failed'; record.updatedAt = new Date().toISOString(); }).catch(() => {});
+    } finally { active.delete(job.id); }
+  }
+
+  async function runDetection(job, candidateId, sampleFps = 1, requestedRange) {
+    const controller = new AbortController();
+    active.set(job.id, controller);
+    try {
+      const located = await store.findSource(job.sourceId);
+      const candidate = located?.source.candidates.find((item) => item.id === candidateId);
+      if (!located || !candidate) fail('Candidate not found', 404);
+      const range = requestedRange ?? { start: candidate.start, end: candidate.end };
+      const activeJob = await store.getJob(job.id);
+      if (activeJob?.status === 'CANCELLED' || controller.signal.aborted) return;
+      if (candidate.start !== range.start || candidate.end !== range.end) {
+        await cancelStaleJob(job.id, 'Candidate boundaries changed before detection began; run detection again.');
+        return;
+      }
+      const detection = await detectSubjects(located.source.filePath, {
+        start: range.start, end: range.end,
+        sourceWidth: located.source.metadata.width, sourceHeight: located.source.metadata.height,
+        sampleFps, signal: controller.signal,
+        onProgress: ({ progress, message }) => { void setProgress(job.id, 'DETECTING_SUBJECTS', progress, message).catch(() => {}); },
+      });
+      const visible = detection.tracks.reduce((sum, track) => sum + track.visibleFrames, 0);
+      let committed = false;
+      await store.update((state) => {
+        const project = state.projects.find((item) => item.sources.some((source) => source.id === job.sourceId));
+        const source = project?.sources.find((item) => item.id === job.sourceId);
+        const target = source?.candidates.find((item) => item.id === candidateId);
+        const currentJob = state.jobs.find((item) => item.id === job.id);
+        if (!target || !currentJob || currentJob.status === 'CANCELLED' || controller.signal.aborted || target.start !== range.start || target.end !== range.end) return;
+        target.subjectDetection = detection;
+        delete target.selectedSubjectTrackId;
+        delete target.framingMode;
+        if (target.cropPlan?.source === 'automatic') {
+          delete target.cropPlan;
+          target.trackingConfidence = null;
+          target.cropWarnings = [];
+        }
+        setJobState(currentJob, 'READY_FOR_REVIEW', 100, `Detected ${detection.tracks.length} short-term person track(s) across ${detection.sampleCount} sampled frames.`);
+        currentJob.result = { candidateId, trackCount: detection.tracks.length, visibleObservations: visible, sampleCount: detection.sampleCount, modelId: detection.modelId, modelVersion: detection.modelVersion };
+        currentJob.completedAt = new Date().toISOString();
+        committed = true;
+      });
+      if (!committed && !controller.signal.aborted) await cancelStaleJob(job.id, 'Candidate boundaries changed during automatic detection; run detection again.');
+    } catch (error) {
+      const current = await store.getJob(job.id);
+      if (current?.status === 'CANCELLED' || controller.signal.aborted) return;
+      await store.mutateJob(job.id, (record) => { record.status = 'FAILED'; record.error = error.message; record.message = 'Automatic subject detection failed'; record.updatedAt = new Date().toISOString(); }).catch(() => {});
     } finally { active.delete(job.id); }
   }
 
@@ -275,8 +366,11 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         source.exports.push(outputId);
       });
       await setProgress(job.id, 'VALIDATING', 96, 'Output decoded and validated; recording verified metadata.');
-      await setProgress(job.id, 'EXPORTED', 100, 'Output decoded and validated; export is ready.');
-      await store.mutateJob(job.id, (record) => { record.completedAt = new Date().toISOString(); record.result = { exportId: outputId, width: result.metadata.width, height: result.metadata.height, duration: result.metadata.duration }; });
+      await store.mutateJob(job.id, (record) => {
+        setJobState(record, 'EXPORTED', 100, 'Output decoded and validated; export is ready.');
+        record.completedAt = new Date().toISOString();
+        record.result = { exportId: outputId, width: result.metadata.width, height: result.metadata.height, duration: result.metadata.duration };
+      });
     } catch (error) {
       const current = await store.getJob(job.id);
       if (current?.status === 'CANCELLED' || controller.signal.aborted) return;
@@ -414,22 +508,35 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
       const { project, source, candidate } = found;
       if (method === 'PATCH' && parts.length === 3) {
         const body = await readJson(request);
+        let boundariesChanged = false;
         await store.mutateSource(source.id, (record) => {
           const current = record.candidates.find((item) => item.id === candidateId);
           if (body.start !== undefined || body.end !== undefined) {
             const start = body.start ?? current.start;
             const end = body.end ?? current.end;
             if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > record.metadata.duration) fail('Clip boundaries must be within the source duration');
-            const boundariesChanged = start !== current.start || end !== current.end;
+            boundariesChanged = start !== current.start || end !== current.end;
             current.start = start; current.end = end; current.duration = end - start;
             if (boundariesChanged) {
               delete current.track;
+              delete current.cropPlan;
+              delete current.subjectDetection;
+              delete current.selectedSubjectTrackId;
+              delete current.framingMode;
+              current.trackingConfidence = null;
+              current.cropWarnings = [];
+              current.reviewStatus = 'PENDING';
+            }
+          }
+          if (body.aspect !== undefined) {
+            normalizeAspect(body.aspect);
+            current.aspect = body.aspect;
+            if (current.cropPlan && current.cropPlan.aspect !== body.aspect) {
               delete current.cropPlan;
               current.trackingConfidence = null;
               current.cropWarnings = [];
             }
           }
-          if (body.aspect !== undefined) { normalizeAspect(body.aspect); current.aspect = body.aspect; }
           if (body.notes !== undefined) { if (typeof body.notes !== 'string' || body.notes.length > 2000) fail('Review notes must be at most 2,000 characters'); current.notes = body.notes; }
           if (body.reviewStatus !== undefined) {
             if (!['PENDING', 'APPROVED', 'REJECTED', 'REVISION'].includes(body.reviewStatus)) fail('Review status is not supported');
@@ -438,6 +545,7 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
           }
           current.rightsStatus = project.rights.status;
         });
+        if (boundariesChanged) await cancelCandidateWork(source.id, candidateId, 'Candidate boundaries changed; this job was cancelled and must be rerun.');
         const latest = await findCandidate(store, candidateId);
         json(response, 200, { candidate: latest.candidate }, headers); return;
       }
@@ -447,8 +555,48 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         normalizeAspect(aspect);
         const job = { id: randomUUID(), kind: 'TRACKING', projectId: project.id, sourceId: source.id, candidateId, status: 'DETECTING_SUBJECTS', progress: 0, message: 'Subject tracking queued', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
         await store.addJob(job);
-        void runTracking(job, candidateId, body.region, body.seedTime ?? candidate.start, aspect);
+        void runTracking(job, candidateId, body.region, body.seedTime ?? candidate.start, aspect, { start: candidate.start, end: candidate.end }, candidate.aspect);
         json(response, 202, { job }, headers); return;
+      }
+      if (method === 'POST' && parts[3] === 'detect') {
+        const body = await readJson(request);
+        const sampleFps = body.sampleFps ?? 1;
+        if (!Number.isFinite(sampleFps) || sampleFps < 0.5 || sampleFps > 2) fail('Detection sampling rate must be between 0.5 and 2 frames per second.');
+        const activeDetection = (await store.listJobs({ sourceId: source.id })).find((item) => item.candidateId === candidateId && item.kind === 'AUTO_DETECTION' && item.status === 'DETECTING_SUBJECTS');
+        if (activeDetection) { json(response, 202, { job: createPublicJob(activeDetection) }, headers); return; }
+        const job = { id: randomUUID(), kind: 'AUTO_DETECTION', projectId: project.id, sourceId: source.id, candidateId, status: 'DETECTING_SUBJECTS', progress: 0, message: 'Loading local human-detection model', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        await store.addJob(job);
+        void runDetection(job, candidateId, sampleFps, { start: candidate.start, end: candidate.end });
+        json(response, 202, { job: createPublicJob(job) }, headers); return;
+      }
+      if (method === 'POST' && parts[3] === 'automatic-framing') {
+        const body = await readJson(request);
+        const aspect = body.aspect ?? candidate.aspect ?? '9:16';
+        normalizeAspect(aspect);
+        const mode = body.mode ?? 'full_body_follow';
+        if (!['full_body_follow', 'performer_follow'].includes(mode)) fail('Automatic framing mode is not supported.');
+        if (typeof body.trackId !== 'string' || body.trackId.length > 80) fail('A detected subject track ID is required.');
+        const detection = candidate.subjectDetection;
+        if (!detection) fail('Detect people in this candidate before selecting an automatic target.');
+        const track = detection.tracks.find((item) => item.trackId === body.trackId);
+        if (!track) fail('The selected person track is not part of this candidate’s latest detection.');
+        const cropPlan = planObservationCrop(track, {
+          sourceWidth: source.metadata.width, sourceHeight: source.metadata.height, aspect, mode,
+        });
+        await store.mutateSource(source.id, (record) => {
+          const target = record.candidates.find((item) => item.id === candidateId);
+          if (!target || target.start !== candidate.start || target.end !== candidate.end || target.subjectDetection?.generatedAt !== detection.generatedAt) {
+            fail('Candidate boundaries or detections changed; refresh the candidate before applying automatic framing.', 409);
+          }
+          target.selectedSubjectTrackId = track.trackId;
+          target.framingMode = mode;
+          target.cropPlan = cropPlan;
+          target.aspect = aspect;
+          target.trackingConfidence = track.meanConfidence;
+          target.cropWarnings = [...track.warnings, ...cropPlan.warnings];
+        });
+        const latest = await findCandidate(store, candidateId);
+        json(response, 200, { candidate: latest.candidate }, headers); return;
       }
       if (method === 'POST' && parts[3] === 'render') {
         if (candidate.reviewStatus !== 'APPROVED') fail('Approve this candidate before rendering.');

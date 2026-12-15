@@ -9,8 +9,10 @@ import { JsonStore } from '../src/store.mjs';
 
 const ffmpegAvailable = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
 const ffprobeAvailable = spawnSync('ffprobe', ['-version'], { stdio: 'ignore' }).status === 0;
+const requireMediaTools = process.env.DUMB_REQUIRE_MEDIA_TOOLS === '1';
 
-test('real media pipeline: ingest, analyze, track, crop, review, render and validate all aspect ratios', { skip: !(ffmpegAvailable && ffprobeAvailable), timeout: 180_000 }, async (t) => {
+test('real media pipeline: ingest, analyze, track, crop, review, render and validate all aspect ratios', { skip: !requireMediaTools && !(ffmpegAvailable && ffprobeAvailable), timeout: 180_000 }, async (t) => {
+  assert.ok(ffmpegAvailable && ffprobeAvailable, 'CI must provision FFmpeg and FFprobe before running the real-media pipeline');
   const workspace = await mkdtemp(join(tmpdir(), 'dumb-engine-test-'));
   const fixture = join(workspace, 'moving-subject.mp4');
   const dataDir = join(workspace, 'state');
