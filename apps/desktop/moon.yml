@@ -19,10 +19,17 @@ tasks:
 
   build:
     command: 'cargo build --release'
+    deps:
+      # cargo check and cargo build --release must not share one target
+      # directory concurrently: on Windows the concurrent desktop:check run
+      # failed without diagnostics while the release build passed, and the
+      # sequential order has never failed (see run 49453526480).
+      - '~:check'
     inputs:
       - 'src/**/*'
       - 'Cargo.toml'
       - '/Cargo.toml'
       - '/Cargo.lock'
     outputs:
-      - '/target/release/opencut-desktop'
+      # Windows emits opencut-desktop.exe; Unix emits the extensionless binary.
+      - '/target/release/opencut-desktop*'
