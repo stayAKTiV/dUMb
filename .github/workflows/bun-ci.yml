@@ -21,7 +21,7 @@ jobs:
     env:
       DUMB_REQUIRE_MEDIA_TOOLS: '1'
       DUMB_REQUIRE_VISION_MODEL: '1'
-      DUMB_ENGINE_MODELS_DIR: ${{ runner.temp }}/dumb-model-root
+      DUMB_ENGINE_MODELS_DIR: ${{ github.workspace }}/../dumb-model-root
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
