@@ -15,7 +15,21 @@ const require = createRequire(import.meta.url);
 const ffmpegAvailable = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
 const ffprobeAvailable = spawnSync('ffprobe', ['-version'], { stdio: 'ignore' }).status === 0;
 let modelAvailable = false;
-try { require.resolve('@vladmandic/human/package.json'); modelAvailable = true; } catch {}
+// @vladmandic/human does not export ./package.json in its exports map, so a
+// package.json resolve check fails even when the library is correctly installed.
+// Probe the actual module entry point instead: resolve the main entry and confirm
+// the Human class is loadable (or that its wasm fallback build exists).
+try {
+  const humanEntry = require.resolve('@vladmandic/human');
+  try {
+    const humanModule = require(humanEntry);
+    modelAvailable = typeof (humanModule.Human ?? humanModule.default?.Human) === 'function';
+  } catch {
+    const { existsSync } = await import('node:fs');
+    const { dirname, join } = await import('node:path');
+    modelAvailable = existsSync(join(dirname(humanEntry), 'human.node-wasm.js'));
+  }
+} catch {}
 const enabled = process.env.DUMB_VISION_INTEGRATION === '1';
 const skipReason = !enabled
   ? 'set DUMB_VISION_INTEGRATION=1 to run the real-footage vision integration test'
@@ -33,10 +47,9 @@ const CLIPS = {
     'https://videos.pexels.com/video-files/4540398/4540398-sd_360_640_25fps.mp4',
   ],
   crowd: [
-    'https://videos.pexels.com/video-files/855564/855564-hd_1920_1080_25fps.mp4',
-    'https://videos.pexels.com/video-files/855564/855564-hd_1920_1080_30fps.mp4',
-    'https://videos.pexels.com/video-files/855564/855564-sd_960_540_25fps.mp4',
-    'https://videos.pexels.com/video-files/855564/855564-sd_640_360_30fps.mp4',
+    'https://videos.pexels.com/video-files/1721294/1721294-hd_1920_1080_25fps.mp4',
+    'https://videos.pexels.com/video-files/1721294/1721294-hd_1280_720_25fps.mp4',
+    'https://videos.pexels.com/video-files/1721294/1721294-sd_960_540_25fps.mp4',
   ],
 };
 

@@ -25,6 +25,14 @@ function iou(a, b) {
 
 function centerOf(box) { return { cx: box.x + box.width / 2, cy: box.y + box.height / 2 }; }
 
+function clampBoxToFrame(box) {
+  const left = Math.max(0, Math.min(1, box.x));
+  const top = Math.max(0, Math.min(1, box.y));
+  const right = Math.max(0, Math.min(1, box.x + box.width));
+  const bottom = Math.max(0, Math.min(1, box.y + box.height));
+  return { x: left, y: top, width: Math.max(0.001, right - left), height: Math.max(0.001, bottom - top) };
+}
+
 export function boxCenterDistance(a, b) {
   const ca = centerOf(a);
   const cb = centerOf(b);
@@ -49,7 +57,7 @@ export class MultiPersonTracker {
     this.lastTime = time;
 
     for (const track of this.tracks) {
-      track.box = { ...track.box, x: track.box.x + track.vx * dt, y: track.box.y + track.vy * dt };
+      track.box = clampBoxToFrame({ ...track.box, x: track.box.x + track.vx * dt, y: track.box.y + track.vy * dt });
       track.ambiguous = false;
     }
 
@@ -82,12 +90,12 @@ export class MultiPersonTracker {
       const dtSafe = Math.max(0.01, dt);
       track.vx = opts.velocityDamping * track.vx + (1 - opts.velocityDamping) * ((detCenter.cx - prevCenter.cx) / dtSafe);
       track.vy = opts.velocityDamping * track.vy + (1 - opts.velocityDamping) * ((detCenter.cy - prevCenter.cy) / dtSafe);
-      track.box = {
+      track.box = clampBoxToFrame({
         x: track.box.x + (detection.box.x - track.box.x) * (1 - opts.boxSmoothing),
         y: track.box.y + (detection.box.y - track.box.y) * (1 - opts.boxSmoothing),
         width: track.box.width + (detection.box.width - track.box.width) * (1 - opts.boxSmoothing),
         height: track.box.height + (detection.box.height - track.box.height) * (1 - opts.boxSmoothing),
-      };
+      });
       track.confidence = opts.confidenceEma * track.confidence + (1 - opts.confidenceEma) * detection.confidence;
       track.hits += 1;
       track.missed = 0;
