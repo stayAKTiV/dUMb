@@ -653,7 +653,12 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
 
     if (method === 'GET' && url.pathname === '/api/exports') {
       const projects = await store.listProjects();
-      const exports = projects.flatMap((project) => project.exports.map(({ filePath, distributionFilePath, ...asset }) => ({ ...asset, fileUrl: `/api/exports/${asset.id}/file`, projectName: project.name })));
+      const exports = projects.flatMap((project) => project.exports.map(({ filePath, distributionFilePath, ...asset }) => ({
+        ...asset,
+        fileUrl: `/api/exports/${asset.id}/file`,
+        projectName: project.name,
+        ...(asset.kind === 'AUDIO_MASTER' ? { masterUrl: `/api/audio-exports/${asset.id}/master`, distributionUrl: `/api/audio-exports/${asset.id}/distribution` } : {}),
+      })));
       json(response, 200, { exports }, headers); return;
     }
     if (method === 'GET' && parts[0] === 'api' && parts[1] === 'audio-exports' && parts[2] && (parts[3] === 'master' || parts[3] === 'distribution')) {

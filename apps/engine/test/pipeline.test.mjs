@@ -135,6 +135,23 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
     assert.equal((await response.arrayBuffer()).byteLength, 64);
   }
 
+  const { body: masteringQueued } = await api(`/api/sources/${source.id}/master-audio`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  const masteringJob = await waitForJob(masteringQueued.job.id);
+  assert.equal(masteringJob.status, 'EXPORTED');
+  assert.ok(Number.isFinite(masteringJob.result.integratedLufs), 'the mastering job must report the measured integrated loudness');
+  assert.ok(Number.isFinite(masteringJob.result.truePeakDbtp), 'the mastering job must report the measured true peak');
+  assert.ok(masteringJob.result.truePeakDbtp <= -1, 'the measured true peak must respect the ceiling');
+  const { body: masteringExports } = await api('/api/exports');
+  const masterAsset = masteringExports.exports.find((asset) => asset.kind === 'AUDIO_MASTER');
+  assert.ok(masterAsset, 'the mastered audio must be recorded as an export');
+  assert.equal(masterAsset.profile, 'mono');
+  assert.equal(masterAsset.loudness.master.integratedLufs, masteringJob.result.integratedLufs);
+  for (const url of [masterAsset.masterUrl, masterAsset.distributionUrl]) {
+    const { response } = await api(url, { headers: { range: 'bytes=0-63' } });
+    assert.equal(response.status, 206);
+    assert.ok((await response.arrayBuffer()).byteLength > 0);
+  }
+
   const originalFilePath = (await store.findSource(source.id)).source.filePath;
   await store.mutateSource(source.id, (record) => { record.filePath = join(workspace, 'missing-source.mp4'); });
   const missingMedia = await fetch(`${base}${source.mediaUrl}`, { headers: { origin: 'http://localhost:5173' } });
@@ -145,5 +162,5 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
   const reloaded = await new JsonStore(dataDir).init();
   const reopened = await reloaded.getProject(projectId);
   assert.equal(reopened.sources.length, 1);
-  assert.equal(reopened.exports.length, 3, 'source review and export records must persist across service reload');
+  assert.equal(reopened.exports.length, 4, 'source review, clip and audio master export records must persist across service reload');
 });
