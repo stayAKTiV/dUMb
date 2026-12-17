@@ -11,17 +11,18 @@ export const PROFILES = Object.freeze({
   horror_tv: { label: 'Horror television', weights: { motion: 0.18, audio: 0.29, scenes: 0.25, stability: 0.13, continuity: 0.15 } },
   horror_film: { label: 'Horror films', weights: { motion: 0.20, audio: 0.28, scenes: 0.24, stability: 0.12, continuity: 0.16 } },
   football: { label: 'Football & sports', weights: { motion: 0.40, audio: 0.14, scenes: 0.18, stability: 0.12, continuity: 0.16 } },
+  music_video: { label: 'Music videos (artist-focused clips)', weights: { artistVisibility: 0.24, performanceIntensity: 0.2, closeUp: 0.12, movement: 0.14, audioEnergy: 0.14, sceneQuality: 0.08, continuity: 0.08 } },
 });
 
 export const JOB_STATES = Object.freeze([
   'INGESTED', 'PROBING', 'PREPARING', 'ANALYSING', 'DETECTING_SUBJECTS', 'TRACKING',
   'GENERATING_CANDIDATES', 'READY_FOR_REVIEW', 'APPROVED', 'REJECTED', 'RENDER_QUEUED',
-  'RENDERING', 'VALIDATING', 'EXPORTED', 'FAILED', 'CANCELLED',
+  'RENDERING', 'VALIDATING', 'EXPORTED', 'FAILED', 'CANCELLED', 'PACKAGING', 'ARCHIVED', 'SOURCE_READY',
 ]);
 
 const transitions = {
-  INGESTED: ['PROBING', 'CANCELLED', 'FAILED'], PROBING: ['PREPARING', 'FAILED', 'CANCELLED'],
-  PREPARING: ['ANALYSING', 'FAILED', 'CANCELLED'], ANALYSING: ['DETECTING_SUBJECTS', 'FAILED', 'CANCELLED'],
+  INGESTED: ['PROBING', 'PACKAGING', 'CANCELLED', 'FAILED'], PROBING: ['PREPARING', 'SOURCE_READY', 'FAILED', 'CANCELLED'],
+  PREPARING: ['ANALYSING', 'SOURCE_READY', 'FAILED', 'CANCELLED'], ANALYSING: ['DETECTING_SUBJECTS', 'FAILED', 'CANCELLED'],
   DETECTING_SUBJECTS: ['TRACKING', 'GENERATING_CANDIDATES', 'FAILED', 'CANCELLED'],
   TRACKING: ['GENERATING_CANDIDATES', 'READY_FOR_REVIEW', 'FAILED', 'CANCELLED'],
   GENERATING_CANDIDATES: ['READY_FOR_REVIEW', 'FAILED', 'CANCELLED'],
@@ -29,6 +30,7 @@ const transitions = {
   APPROVED: ['RENDER_QUEUED', 'REJECTED'], REJECTED: ['READY_FOR_REVIEW'],
   RENDER_QUEUED: ['RENDERING', 'CANCELLED', 'FAILED'], RENDERING: ['VALIDATING', 'CANCELLED', 'FAILED'],
   VALIDATING: ['EXPORTED', 'FAILED'], EXPORTED: [], FAILED: ['RENDER_QUEUED'], CANCELLED: [],
+  PACKAGING: ['ARCHIVED', 'FAILED', 'CANCELLED'], ARCHIVED: [],
 };
 
 export function canTransition(from, to) {
