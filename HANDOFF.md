@@ -1,8 +1,8 @@
 # HANDOFF — dUMb
 
 ## CURRENT STATE
-- Last updated: 2026-12-17T17:10:00Z — Vibe Code (Build 04 session)
-- Phase: review — Build 04 PR #5 open (draft), CI blocked by a GitHub-side macOS arm64 runner incident, not by code
+- Last updated: 2026-12-17T18:12:00Z — Vibe Code (Build 04 session)
+- Phase: review — Build 04 PR #5 open (draft), CI fully green (ubuntu ✅ macos ✅ windows ✅, run 50121236757)
 - Uncommitted changes: none — all committed on `vibe/build04-multisource-clips` (HEAD 5c3528f + this docs commit)
 - Branch: `vibe/build04-multisource-clips` (based on `origin/feature/visual-intelligence-core` @ 9147b02, the verified latest clipping implementation; PR #4 was merged into that branch, not main)
 - PR: https://github.com/stayAKTiV/dUMb/pull/5 (draft, base `feature/visual-intelligence-core`)
@@ -15,7 +15,7 @@
 
 ## IN PROGRESS
 - Nothing pending in code.
-- CI evidence: Bun CI runs 50098831176, 50103275555, 50106928936 — ubuntu ✅ and windows ✅ every time (full engine suite incl. Build 04 e2e); macOS leg `cancelled` three times at exactly ~15m with zero steps, no runner assigned and no logs. Root cause is GitHub's hosted macOS arm64 runner-acquisition incident (actions/runner#4833, community discussions #211885/#212069/#214701) — the job never acquires a machine, so it is not a code or workflow failure. Retries fix it for other projects once capacity frees up. The integration token cannot `gh run rerun` (not permitted); re-run failed jobs from the PR Checks tab, or push again later.
+- CI evidence: run 50121236757 on `vibe/build04-multisource-clips` — all three matrix legs pass (`moon ci` with real FFmpeg and `DUMB_VISION_INTEGRATION=1`): ubuntu 1m47s, macOS 1m58s, windows 4m03s. This includes the engine suite with the Build 04 e2e test. Earlier macOS `cancelled` legs (runs 50098831176 / 50103275555 / 50106928936) were GitHub's hosted macOS arm64 runner-acquisition incident (actions/runner#4833) — zero steps, no runner, no logs; resolved by retry once capacity freed.
 
 ## NOT VERIFIED / UNTESTED
 - Google Drive ingestion end-to-end (needs real OAuth credentials: `DUMB_GDRIVE_CLIENT_ID`/`_SECRET`/`_REFRESH_TOKEN`). Implementation follows the official API; unit-tested with mocked fetch only. Marked unverified.
@@ -43,6 +43,6 @@
 - Google Drive / Vimeo credentials, if external verification of those adapters is wanted.
 
 ## NEXT STEPS (ordered)
-1. Re-run the failed macOS job on PR #5 from the Checks tab (or push after the GitHub macOS arm64 incident recovers); ubuntu+windows already prove the suite on every run.
+1. Mark PR #5 ready for review when the user is satisfied (currently draft); merge order: #1 → #2 → #5 (each rebases its base in the chain).
 2. If Drive/Vimeo verification is requested, set the env credentials locally and run an authorized-source ingest; record the evidence here and in the PR.
 3. For real multi-performer identity work, extend the Pexels vision integration fixture to assert primary-artist continuity across an occlusion.
