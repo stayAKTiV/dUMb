@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PROFILES, canTransition, generateCandidates, generateCropPlan, matchTemplate, normalizeAspect, validateMetadata } from '../src/core.mjs';
 
-test('the ten content profiles are configurable and carry normalized score weights', () => {
-  assert.equal(Object.keys(PROFILES).length, 10);
+test('the content profiles are configurable and carry normalized score weights', () => {
+  assert.equal(Object.keys(PROFILES).length, 11);
   for (const profile of Object.values(PROFILES)) {
     const total = Object.values(profile.weights).reduce((sum, weight) => sum + weight, 0);
     assert.ok(Math.abs(total - 1) < 1e-8);

@@ -110,7 +110,7 @@ function Home() {
 
           <div className="dashboard-columns">
             <section className="panel project-panel" id="recent-projects">
-              <div className="panel-heading"><div><p className="eyebrow">YOUR WORK</p><h2>Projects</h2></div><span className="subtle-count">{stats.projects.toString().padStart(2, '0')} SAVED</span></div>
+              <div className="panel-heading"><div><p className="eyebrow">YOUR WORK</p><h2>Projects</h2></div><Link to="/music-video" search={{ projectId: '' }} className="button-secondary button-compact" style={{ alignSelf: 'center' }}>MUSIC VIDEO STUDIO <span>↗</span></Link><span className="subtle-count">{stats.projects.toString().padStart(2, '0')} SAVED</span></div>
               {loading ? <div className="loading-line"><span className="spinner" /> Connecting to local workspace…</div> : projects.length === 0 ? (
                 <div className="empty-state"><div className="empty-icon"><FilmIcon /></div><h3>No projects yet</h3><p>Create a project, then import a source video to begin a real local analysis.</p></div>
               ) : (
