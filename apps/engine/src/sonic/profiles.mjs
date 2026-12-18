@@ -2,7 +2,191 @@
 // These are starting references, not universal mandatory targets. Every value is
 // overridable per request; the director records the resolved config with the job.
 
+// ---------------------------------------------------------------------------
+// GENRE PROFILES — intelligent starting points for African music and global genres
+// Each profile includes recommended tonal balance, dynamics approach, and
+// processing chain hints. These are starting points, not fixed recipes.
+// ---------------------------------------------------------------------------
+
+export const GENRE_PROFILES = Object.freeze({
+  afrobeats: {
+    label: 'Afrobeats',
+    domain: 'music',
+    targetLufs: -14,
+    truePeakCeiling: -1.0,
+    loudnessRange: 8,
+    tone: 'warm',
+    dynamics: 'punchy',
+    chain: ['restore', 'eq', 'dynamics', 'tone', 'stereo', 'limit'],
+    notes: 'Warm low-end, punchy drums, balanced mids. Gentle presence boost at 3 kHz for vocal clarity.',
+  },
+  afropop: {
+    label: 'Afropop',
+    domain: 'music',
+    targetLufs: -14,
+    truePeakCeiling: -1.0,
+    loudnessRange: 9,
+    tone: 'balanced',
+    dynamics: 'natural',
+    chain: ['restore', 'eq', 'dynamics', 'tone', 'stereo', 'limit'],
+    notes: 'Balanced tonal spectrum, natural dynamics. Wide stereo image with stable center.',
+  },
+  amapiano: {
+    label: 'Amapiano',
+    domain: 'music',
+    targetLufs: -13,
+    truePeakCeiling: -1.0,
+    loudnessRange: 7,
+    tone: 'warm',
+    dynamics: 'punchy',
+    chain: ['restore', 'eq', 'dynamics', 'tone', 'stereo', 'limit'],
+    notes: 'Deep sub-bass, punchy log drums. Controlled low-mid to avoid congestion. Strong stereo width.',
+  },
+  'afro-fusion': {
+    label: 'Afro-fusion',
+    domain: 'music',
+    targetLufs: -14,
+    truePeakCeiling: -1.0,
+    loudnessRange: 10,
+    tone: 'balanced',
+    dynamics: 'natural',
+    chain: ['restore', 'eq', 'dynamics', 'tone', 'stereo', 'limit'],
+    notes: 'Hybrid of African and global elements. Balanced spectrum, natural dynamics.',
+  },
+  hiphop: {
+    label: 'Hip-hop / Rap',
+    domain: 'music',
+    targetLufs: -13,
+    truePeakCeiling: -1.0,
+    loudnessRange: 7,
+    tone: 'bright',
+    dynamics: 'punchy',
+    chain: ['restore', 'eq', 'dynamics', 'tone', 'stereo', 'limit'],
+    notes: 'Strong low-end, punchy transients, bright presence for vocal intelligibility. Controlled highs.',
+  },
+  rnb: {
+    label: 'R&B',
+    domain: 'music',
+    targetLufs: -14,
+    truePeakCeiling: -1.0,
+    loudnessRange: 9,
+    tone: 'warm',
+    dynamics: 'smooth',
+    chain: ['restore', 'eq', 'dynamics', 'tone', 'stereo', 'limit'],
+    notes: 'Warm low-mids, smooth dynamics, gentle high-end. Vocal presence at 3 kHz.',
+  },
+  soul: {
+    label: 'Soul',
+    domain: 'music',
+    targetLufs: -15,
+    truePeakCeiling: -1.5,
+    loudnessRange: 11,
+    tone: 'warm',
+    dynamics: 'natural',
+    chain: ['restore', 'eq', 'dynamics', 'tone', 'stereo', 'limit'],
+    notes: 'Warm, organic tonal balance. Natural dynamics preservation. Wide but mono-compatible stereo.',
+  },
+  acoustic: {
+    label: 'Acoustic',
+    domain: 'music',
+    targetLufs: -16,
+    truePeakCeiling: -1.5,
+    loudnessRange: 12,
+    tone: 'warm',
+    dynamics: 'natural',
+    chain: ['restore', 'eq', 'dynamics', 'tone', 'stereo', 'limit'],
+    notes: 'Organic tonal balance, wide dynamic range. Minimal compression. Natural stereo image.',
+  },
+  electronic: {
+    label: 'Electronic / Dance',
+    domain: 'music',
+    targetLufs: -12,
+    truePeakCeiling: -1.0,
+    loudnessRange: 6,
+    tone: 'bright',
+    dynamics: 'punchy',
+    chain: ['restore', 'eq', 'dynamics', 'tone', 'stereo', 'limit'],
+    notes: 'Bright high-end, punchy transients, wide stereo. Controlled dynamics for club playback.',
+  },
+  live_performance: {
+    label: 'Live Performance',
+    domain: 'live',
+    targetLufs: -16,
+    truePeakCeiling: -1.0,
+    loudnessRange: 12,
+    tone: 'balanced',
+    dynamics: 'natural',
+    chain: ['restore', 'eq', 'dynamics', 'tone', 'stereo', 'limit'],
+    notes: 'Natural dynamics, wide stereo, balanced spectrum. Preserve room ambience.',
+  },
+});
+
+// ---------------------------------------------------------------------------
+// DELIVERY PROFILES — target specifications for different distribution formats
+// ---------------------------------------------------------------------------
+
+export const DELIVERY_PROFILES = Object.freeze({
+  production_master: {
+    label: 'Production Master',
+    format: 'WAV',
+    codec: 'pcm_s24le',
+    sampleRate: 48000,
+    bitDepth: 24,
+    targetLufs: null, // No loudness target — preserve source dynamics
+    truePeakCeiling: -1.0,
+    description: 'Uncompressed 24-bit/48kHz WAV. Highest quality archival master. No loudness normalization.',
+  },
+  streaming_master: {
+    label: 'Streaming Master',
+    format: 'WAV',
+    codec: 'pcm_s24le',
+    sampleRate: 48000,
+    bitDepth: 24,
+    targetLufs: -14,
+    truePeakCeiling: -1.0,
+    loudnessRange: 9,
+    description: 'EBU R128 normalized to -14 LUFS, -1 dBTP ceiling. Optimized for Spotify, Apple Music, YouTube.',
+  },
+  loud_club_master: {
+    label: 'Loud / Club Master',
+    format: 'WAV',
+    codec: 'pcm_s24le',
+    sampleRate: 48000,
+    bitDepth: 24,
+    targetLufs: -9,
+    truePeakCeiling: -0.3,
+    loudnessRange: 6,
+    description: 'Loud master for club/DJ playback. -9 LUFS, -0.3 dBTP. Reduced dynamic range for impact.',
+  },
+  broadcast_master: {
+    label: 'Broadcast Master',
+    format: 'WAV',
+    codec: 'pcm_s24le',
+    sampleRate: 48000,
+    bitDepth: 24,
+    targetLufs: -23,
+    truePeakCeiling: -1.0,
+    loudnessRange: 15,
+    description: 'EBU R128 broadcast standard. -23 LUFS, -1 dBTP. For TV/radio distribution.',
+  },
+  listening_copy: {
+    label: 'Listening Copy',
+    format: 'MP3',
+    codec: 'libmp3lame',
+    sampleRate: 48000,
+    bitrate: 192,
+    targetLufs: -14,
+    truePeakCeiling: -1.0,
+    description: '192 kbps MP3 listening copy. Convenient for preview and sharing.',
+  },
+});
+
+// ---------------------------------------------------------------------------
+// LEGACY PROFILES — existing profiles preserved for backward compatibility
+// ---------------------------------------------------------------------------
+
 export const SONIC_PROFILES = Object.freeze({
+  ...GENRE_PROFILES,
   music_streaming: {
     label: 'Music — streaming master',
     domain: 'music',
@@ -127,6 +311,16 @@ export function validateSonicConfig(input = {}) {
     noiseReduction,
     chain: [...base.chain],
   };
+}
+
+// Validate a delivery profile selection.
+export function validateDeliveryProfile(input = {}) {
+  const profileName = input.delivery ?? 'streaming_master';
+  const base = DELIVERY_PROFILES[profileName];
+  if (!base) {
+    throw new Error(`Unknown delivery profile: ${profileName}. Available: ${Object.keys(DELIVERY_PROFILES).join(', ')}`);
+  }
+  return { ...base, profile: profileName };
 }
 
 // Noise-reduction strength presets. `nr` is the afftdn reduction in dB; `nf` is
