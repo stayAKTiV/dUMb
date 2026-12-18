@@ -13,7 +13,8 @@ import { diagnoseAudio, probeAudio } from './analyze.mjs';
 import { masterWithSonic } from './master.mjs';
 import { restoreAudio } from './restore.mjs';
 import { mixTracks } from './mix.mjs';
-import { SONIC_PROFILES, validateSonicConfig } from './profiles.mjs';
+import { SONIC_PROFILES, GENRE_PROFILES, DELIVERY_PROFILES, validateSonicConfig, validateDeliveryProfile } from './profiles.mjs';
+import { computeRMQI } from './rmqi.mjs';
 import { SONIC_SPECIALISTS, buildProcessingContract, approveSonicResult } from './director.mjs';
 
 const ACTIVE_STATES = ['AUDIO_QUEUED', 'ANALYSING_LOUDNESS', 'MASTERING', 'AUDIO_VALIDATING'];
@@ -99,7 +100,24 @@ export function createSonicRoutes({
     if (parts[0] !== 'api' || parts[1] !== 'sonic') return false;
 
     if (method === 'GET' && parts.length === 3 && parts[2] === 'profiles') {
-      json(response, 200, { profiles: SONIC_PROFILES, specialists: SONIC_SPECIALISTS }, headers);
+      json(response, 200, {
+        profiles: SONIC_PROFILES,
+        genreProfiles: GENRE_PROFILES,
+        deliveryProfiles: DELIVERY_PROFILES,
+        specialists: SONIC_SPECIALISTS,
+      }, headers);
+      return true;
+    }
+
+    // Standalone RMQI scoring — synchronous, read-only.
+    if (method === 'POST' && parts.length === 3 && parts[2] === 'rmqi') {
+      const body = await readJson(request);
+      const sourceId = ensureUUID(body.sourceId, 'Source ID');
+      const located = await store.findSource(sourceId);
+      if (!located) fail('Source not found', 404);
+      const analysis = await diagnoseAudio(located.source.filePath);
+      const rmqi = computeRMQI(analysis);
+      json(response, 200, { sourceId, analysis, rmqi }, headers);
       return true;
     }
 
@@ -157,7 +175,16 @@ export function createSonicRoutes({
       const located = await store.findSource(sourceId);
       if (!located) fail('Source not found', 404);
       let config;
-      try { config = validateSonicConfig(body.config ?? body); } catch (error) { fail(error.message); }
+      try {
+        // Support both legacy profile and delivery profile
+        if (body.delivery) {
+          const delivery = validateDeliveryProfile(body);
+          config = { ...body, delivery: delivery.profile };
+          validateSonicConfig(config); // Validate the base profile too
+        } else {
+          config = validateSonicConfig(body.config ?? body);
+        }
+      } catch (error) { fail(error.message); }
       const job = await startJob({
         kind: 'SONIC_MASTER', projectId: located.project.id, sourceId, config,
         message: 'SONiC mastering queued',
