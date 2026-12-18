@@ -118,11 +118,6 @@ jobs:
         run: npm ci
         working-directory: apps/engine
 
-      - name: Download and verify local model and test footage
-        run: |
-          node apps/engine/src/vision/install-model.mjs
-          node apps/engine/src/vision/prepare-test-assets.mjs
-
       - name: Run engine suite with required media and model prerequisites
         run: npm test
         working-directory: apps/engine
