@@ -26,9 +26,9 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
 
   const generated = spawnSync('ffmpeg', [
     '-hide_banner', '-loglevel', 'error', '-y',
-    '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=12:d=8',
+    '-f', 'lavfi', '-i', 'color=c=black:s=640x360:r=12:d=8',
     '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=8',
-    '-vf', "drawbox=x='20+20*t':y=35:w=42:h=80:color=white:t=fill",
+    '-vf', "drawbox=x=200:y=70:w=60:h=110:color=white:t=fill,crop=w=320:h=180:x='min(40+20*t, iw-320)':y=0",
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', fixture,
   ], { encoding: 'utf8', timeout: 30_000 });
   assert.equal(generated.status, 0, `synthetic source generation failed: ${generated.stderr}`);
@@ -104,7 +104,7 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
     method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ start: 0, end: 2, reviewStatus: 'APPROVED', notes: 'Synthetic moving rectangle test' }),
   });
 
-  const region = { x: 20 / 320, y: 35 / 180, width: 42 / 320, height: 80 / 180 };
+  const region = { x: 160 / 320, y: 70 / 180, width: 60 / 320, height: 110 / 180 };
   for (const [aspect, width, height] of [['9:16', 1080, 1920], ['1:1', 1080, 1080], ['16:9', 1920, 1080]]) {
     const { body: trackingQueued } = await api(`/api/candidates/${candidateId}/track`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ region, seedTime: 0, aspect }),

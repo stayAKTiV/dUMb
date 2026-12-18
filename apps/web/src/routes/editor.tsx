@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } 
 import { createFileRoute, Link } from '@tanstack/react-router'
 import {
   RIGHTS_OPTIONS, engineFileUrl, engineRequest, formatBytes, formatDuration,
-  type Candidate, type FramingMode, type ProcessingJob, type Project, type RightsStatus, type Source, type SubjectObservation, type SubjectTrack,
+  type Candidate, type ProcessingJob, type Project, type RightsStatus, type Source,
 } from '../lib/dumb-engine'
 import '../styles/dumb.css'
 
@@ -15,16 +15,6 @@ type ProjectResponse = { project: Project }
 type JobResponse = { job: ProcessingJob }
 type JobsResponse = { jobs: ProcessingJob[] }
 
-function observationAtTime(track: SubjectTrack | undefined, time: number): SubjectObservation | null {
-  if (!track?.observations.length) return null
-  let selected = track.observations[0]
-  for (const observation of track.observations) {
-    if (observation.timestamp <= time) selected = observation
-    else break
-  }
-  return selected
-}
-
 function Editor() {
   const { projectId } = Route.useSearch()
   const [project, setProject] = useState<Project | null>(null)
@@ -34,8 +24,6 @@ function Editor() {
   const [uploading, setUploading] = useState(false)
   const [selectedSourceId, setSelectedSourceId] = useState('')
   const [selectedCandidateId, setSelectedCandidateId] = useState('')
-  const [selectedTrackId, setSelectedTrackId] = useState('')
-  const [framingMode, setFramingMode] = useState<FramingMode>('full_body_follow')
   const [aspect, setAspect] = useState('9:16')
   const [startDraft, setStartDraft] = useState('')
   const [endDraft, setEndDraft] = useState('')
@@ -44,10 +32,10 @@ function Editor() {
   const [selectionStart, setSelectionStart] = useState<{ x: number; y: number } | null>(null)
   const [selectionEnd, setSelectionEnd] = useState<{ x: number; y: number } | null>(null)
   const [region, setRegion] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
+  const [selectedSubjectId, setSelectedSubjectId] = useState('')
   const [rightsStatus, setRightsStatus] = useState<RightsStatus>('UNKNOWN')
   const [rightsSaving, setRightsSaving] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
-  const cropPreviewVideoRef = useRef<HTMLVideoElement>(null)
   const frameRef = useRef<HTMLDivElement>(null)
   const uploadRef = useRef<HTMLInputElement>(null)
 
@@ -113,9 +101,24 @@ function Editor() {
 
   const source = useMemo(() => project?.sources.find((item) => item.id === selectedSourceId) ?? null, [project, selectedSourceId])
   const candidate = useMemo(() => source?.candidates.find((item) => item.id === selectedCandidateId) ?? null, [source, selectedCandidateId])
+  const vision = source?.vision ?? null
+  const visionTrack = useMemo(() => (candidate?.track?.method === 'vision_pose_tracking' ? candidate.track : null), [candidate])
+  const nearestVisionPoint = useMemo(() => {
+    if (!visionTrack?.keyframes.length) return null
+    let nearest = visionTrack.keyframes[0]
+    for (const frame of visionTrack.keyframes) { if (frame.time <= currentTime) nearest = frame; else break }
+    return nearest
+  }, [visionTrack, currentTime])
+  const trackPathPoints = useMemo(() => {
+    if (!visionTrack || !source) return ''
+    const { width, height } = source.metadata
+    const step = Math.max(1, Math.ceil(visionTrack.keyframes.length / 60))
+    return visionTrack.keyframes
+      .filter((_, index) => index % step === 0)
+      .map((point) => (((point.x + point.width / 2) / width) * 100).toFixed(2) + ',' + (((point.y + point.height / 2) / height) * 100).toFixed(2))
+      .join(' ')
+  }, [visionTrack, source])
   const allCandidates = useMemo(() => project?.sources.flatMap((item) => item.candidates.map((clip) => ({ ...clip, sourceName: item.originalFilename }))) ?? [], [project])
-  const selectedTrack = useMemo(() => candidate?.subjectDetection?.tracks.find((track) => track.trackId === selectedTrackId), [candidate, selectedTrackId])
-  const selectedObservation = useMemo(() => observationAtTime(selectedTrack, currentTime), [selectedTrack, currentTime])
 
   useEffect(() => {
     setStartDraft(candidate ? candidate.start.toFixed(2) : '')
@@ -123,18 +126,7 @@ function Editor() {
     setAspect(candidate?.cropPlan?.aspect ?? candidate?.aspect ?? '9:16')
     setRegion(null)
     setSelecting(false)
-    setSelectedTrackId(candidate?.selectedSubjectTrackId ?? '')
-    setFramingMode(candidate?.framingMode ?? 'full_body_follow')
   }, [candidate?.id])
-
-  useEffect(() => {
-    const tracks = candidate?.subjectDetection?.tracks ?? []
-    const preferredTrackId = candidate?.selectedSubjectTrackId
-    if (!tracks.length) { setSelectedTrackId(''); return }
-    setSelectedTrackId((current) => tracks.some((track) => track.trackId === current)
-      ? current
-      : (tracks.find((track) => track.trackId === preferredTrackId)?.trackId ?? tracks[0].trackId))
-  }, [candidate?.id, candidate?.subjectDetection?.generatedAt, candidate?.selectedSubjectTrackId])
 
   useEffect(() => {
     const video = videoRef.current
@@ -142,15 +134,6 @@ function Editor() {
     if (Math.abs(video.currentTime - candidate.start) > 0.15) video.currentTime = candidate.start
     setCurrentTime(candidate.start)
   }, [candidate?.id, candidate?.start, source?.id])
-
-  useEffect(() => {
-    const preview = cropPreviewVideoRef.current
-    const sourceVideo = videoRef.current
-    if (!preview || !sourceVideo || !candidate?.cropPlan) return
-    if (Math.abs(preview.currentTime - currentTime) > 0.12) preview.currentTime = currentTime
-    if (sourceVideo.paused) preview.pause()
-    else void preview.play().catch(() => {})
-  }, [candidate?.cropPlan, currentTime])
 
   async function importFile(file?: File) {
     if (!file || !project) return
@@ -256,34 +239,24 @@ function Editor() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Subject tracking could not start.') }
   }
 
-  async function startAutomaticDetection() {
-    if (!candidate) return
+  async function startPeopleDetection() {
+    if (!source) return
     setError('')
     try {
-      const response = await engineRequest<JobResponse>(`/api/candidates/${candidate.id}/detect`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sampleFps: 1 }),
+      const response = await engineRequest<JobResponse>('/api/sources/' + source.id + '/detect', { method: 'POST' })
+      setJob(response.job)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'People detection could not start.') }
+  }
+
+  async function beginVisionTracking() {
+    if (!candidate || !selectedSubjectId) return
+    setError('')
+    try {
+      const response = await engineRequest<JobResponse>('/api/candidates/' + candidate.id + '/track', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subjectId: selectedSubjectId, aspect }),
       })
       setJob(response.job)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Local person detection could not start.') }
-  }
-
-  async function applyAutomaticFraming() {
-    if (!candidate || !selectedTrackId) return
-    setError('')
-    try {
-      const response = await engineRequest<{ candidate: Candidate }>(`/api/candidates/${candidate.id}/automatic-framing`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ trackId: selectedTrackId, aspect, mode: framingMode }),
-      })
-      setSelectedTrackId(response.candidate.selectedSubjectTrackId ?? selectedTrackId)
-      await refreshProject()
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Automatic framing could not be generated.') }
-  }
-
-  function chooseAspect(value: string) {
-    setAspect(value)
-    setRegion(null)
-    if (candidate && (candidate.aspect !== value || candidate.cropPlan?.aspect !== value)) void updateCandidate({ aspect: value })
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Automatic performer tracking could not start.') }
   }
 
   async function startRender() {
@@ -303,8 +276,6 @@ function Editor() {
     for (const frame of candidate.cropPlan.keyframes) { if (frame.time <= currentTime) nearest = frame; else break }
     return nearest
   }, [candidate, currentTime])
-  const selectedPath = selectedTrack?.observations.filter((item) => !item.predicted && item.boundingBox).map((item) => `${(item.boundingBox.x + item.boundingBox.width / 2) * 1000},${(item.boundingBox.y + item.boundingBox.height / 2) * 1000}`).join(' ') ?? ''
-  const poseLandmarks = selectedObservation?.pose?.landmarks.filter((point) => point.confidence >= 0.2) ?? []
   const selectionRect = selectionStart && selectionEnd ? {
     left: `${Math.min(selectionStart.x, selectionEnd.x) * 100}%`,
     top: `${Math.min(selectionStart.y, selectionEnd.y) * 100}%`,
@@ -326,7 +297,7 @@ function Editor() {
           {error && <div className="notice-error" role="alert"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message">×</button></div>}
 
           <div className="editor-toolbar">
-            <div className="source-switcher"><label htmlFor="source-select">SOURCE</label><select id="source-select" value={selectedSourceId} onChange={(event) => { setSelectedSourceId(event.target.value); setSelectedCandidateId('') }} disabled={!project.sources.length}>{project.sources.length ? project.sources.map((item) => <option key={item.id} value={item.id}>{item.originalFilename}</option>) : <option value="">No video imported</option>}</select></div>
+            <div className="source-switcher"><label htmlFor="source-select">SOURCE</label><select id="source-select" value={selectedSourceId} onChange={(event) => { setSelectedSourceId(event.target.value); setSelectedCandidateId(''); setSelectedSubjectId('') }} disabled={!project.sources.length}>{project.sources.length ? project.sources.map((item) => <option key={item.id} value={item.id}>{item.originalFilename}</option>) : <option value="">No video imported</option>}</select></div>
             <input ref={uploadRef} type="file" accept="video/*" hidden onChange={(event) => void importFile(event.currentTarget.files?.[0])} />
             <button className="button-secondary" onClick={() => uploadRef.current?.click()} disabled={uploading}><UploadIcon />{uploading ? 'IMPORTING…' : source ? 'IMPORT ANOTHER SOURCE' : 'IMPORT SOURCE VIDEO'}</button>
             <button className="button-primary button-compact" onClick={() => void startAnalysis()} disabled={!source || busy || uploading}>{busy && job?.kind === 'ANALYSIS' ? 'ANALYZING…' : 'ANALYZE SOURCE'}<span>↗</span></button>
@@ -341,25 +312,15 @@ function Editor() {
                 {!source ? <div className="drop-zone"><div className="drop-glyph"><UploadIcon /></div><h3>Bring in source footage</h3><p>The selected file is streamed to local storage, then inspected by FFprobe. The source remains unchanged.</p><button className="button-primary" onClick={() => uploadRef.current?.click()} disabled={uploading}>CHOOSE VIDEO <span>↗</span></button><span className="drop-meta">LOCAL FILES · MAX {formatBytes(20 * 1024 ** 3)} DEFAULT LIMIT · VIDEO STREAM REQUIRED</span></div> : (
                   <>
                     <div className={`source-viewer ${selecting ? 'selecting-target' : ''}`} style={source.metadata.width && source.metadata.height ? { aspectRatio: `${source.metadata.width}/${source.metadata.height}`, maxWidth: `min(100%, calc(470px * ${source.metadata.width / source.metadata.height}))` } : undefined} ref={frameRef} onPointerDown={beginSelection} onPointerMove={moveSelection} onPointerUp={finishSelection} onPointerCancel={finishSelection}>
-                      <video ref={videoRef} src={engineFileUrl(source.mediaUrl)} controls={!selecting} playsInline onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)} onPlay={() => { void cropPreviewVideoRef.current?.play().catch(() => {}) }} onPause={() => cropPreviewVideoRef.current?.pause()} onLoadedMetadata={(event) => { if (candidate) event.currentTarget.currentTime = candidate.start }} aria-label="Source video preview" />
+                      <video ref={videoRef} src={engineFileUrl(source.mediaUrl)} controls={!selecting} playsInline onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)} onLoadedMetadata={(event) => { if (candidate) event.currentTarget.currentTime = candidate.start }} aria-label="Source video preview" />
                       {currentCrop && source.metadata && <div className="crop-outline" aria-label="Proposed crop boundary" style={{ left: `${currentCrop.x / source.metadata.width * 100}%`, top: `${currentCrop.y / source.metadata.height * 100}%`, width: `${currentCrop.width / source.metadata.width * 100}%`, height: `${currentCrop.height / source.metadata.height * 100}%` }}><span>OUTPUT CROP</span></div>}
-                      {selectedTrack && selectedObservation && <svg className="vision-overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label={`Automatic detection overlay for ${selectedTrack.trackId}`}>
-                        {selectedPath && <polyline className="vision-path" points={selectedPath} />}
-                        <rect className="vision-box" x={selectedObservation.boundingBox.x * 1000} y={selectedObservation.boundingBox.y * 1000} width={selectedObservation.boundingBox.width * 1000} height={selectedObservation.boundingBox.height * 1000} />
-                        {poseLandmarks.map((point, index) => <circle key={`${point.name}-${index}`} className="pose-landmark" cx={point.x * 1000} cy={point.y * 1000} r="5" />)}
-                        <text className="vision-label" x={selectedObservation.boundingBox.x * 1000} y={Math.max(18, selectedObservation.boundingBox.y * 1000 - 10)}>{selectedTrack.trackId} · {Math.round(selectedObservation.confidence * 100)}%</text>
-                      </svg>}
                       {selectionRect && <div className={`selection-rect ${selecting ? 'drawing' : 'saved'}`} style={selectionRect} />}
+                      {trackPathPoints && <svg className="track-path" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points={trackPathPoints} /></svg>}
+                      {visionTrack && nearestVisionPoint && source.metadata && <div className="vision-track-box" aria-label="Tracked performer position" style={{ left: (nearestVisionPoint.x / source.metadata.width * 100) + '%', top: (nearestVisionPoint.y / source.metadata.height * 100) + '%', width: (nearestVisionPoint.width / source.metadata.width * 100) + '%', height: (nearestVisionPoint.height / source.metadata.height * 100) + '%' }}><span>{(nearestVisionPoint.visibility ?? 'TRACKED').replaceAll('_', ' ')} {Math.round((nearestVisionPoint.confidence ?? 0) * 100)}%</span></div>}
+                      {nearestVisionPoint?.landmarks?.map((landmark) => <span key={landmark.name} className="pose-dot" style={{ left: (landmark.x * 100) + '%', top: (landmark.y * 100) + '%' }} />)}
                       {selecting && <div className="selection-instruction">PAUSE AT CLIP START · DRAG A BOX AROUND ONE VISIBLE SUBJECT</div>}
                     </div>
                     <div className="source-metadata"><div><span>RUNTIME</span><strong>{formatDuration(source.metadata.duration)}</strong></div><div><span>FRAME SIZE</span><strong>{source.metadata.width} × {source.metadata.height}</strong></div><div><span>FRAME RATE</span><strong>{source.metadata.frameRate ? `${source.metadata.frameRate.toFixed(2)} fps${source.metadata.variableFrameRate ? ' · VFR' : ''}` : 'Unknown'}</strong></div><div><span>VIDEO</span><strong>{source.metadata.videoCodec}</strong></div><div><span>AUDIO</span><strong>{source.metadata.hasAudio ? `${source.metadata.audioCodec || 'Present'}${source.metadata.channels ? ` · ${source.metadata.channels} ch` : ''}` : 'No stream'}</strong></div><div><span>FILE SIZE</span><strong>{formatBytes(source.sizeBytes)}</strong></div></div>
-                    {candidate?.cropPlan && currentCrop && candidate.cropPlan.aspect === aspect && <div className="crop-preview-card">
-                      <div className="crop-preview-heading"><div><span className="eyebrow">CAMERA FOLLOW / PLAYBACK PREVIEW</span><strong>{candidate.cropPlan.aspect} · {candidate.cropPlan.mode?.replaceAll('_', ' ') ?? 'manual crop'}</strong></div><span>{formatDuration(currentTime)} · {Math.round(currentCrop.confidence * 100)}% confidence</span></div>
-                      <div className="crop-preview-viewport" style={{ aspectRatio: candidate.cropPlan.aspect.replace(':', '/') }}>
-                        <video ref={cropPreviewVideoRef} src={engineFileUrl(source.mediaUrl)} muted playsInline aria-label="Moving crop output preview" style={{ left: `${-currentCrop.x / currentCrop.width * 100}%`, top: `${-currentCrop.y / currentCrop.height * 100}%`, width: `${source.metadata.width / currentCrop.width * 100}%`, height: `${source.metadata.height / currentCrop.height * 100}%` }} />
-                      </div>
-                      <p>The preview uses the saved crop keyframes at the source player’s current timestamp. Tracking data remains local.</p>
-                    </div>}
                   </>
                 )}
               </div>
@@ -377,23 +338,37 @@ function Editor() {
                         <div className="score-line"><div className="score-ring"><strong>{Math.round(candidate.score * 100)}</strong><span>SIGNAL</span></div><div className="signal-breakdown">{Object.entries(candidate.scoreBreakdown).map(([key, value]) => <div key={key} className="signal-item"><span>{key.replace(/([A-Z])/g, ' $1').toUpperCase()}</span><div className="mini-bar"><i style={{ width: `${Math.max(2, value * 100)}%` }} /></div><b>{Math.round(value * 100)}</b></div>)}</div></div>
                         <div className="signal-explanations"><span className="eyebrow">MEASURED SIGNALS</span>{candidate.signals.length ? <ul>{candidate.signals.map((signal) => <li key={signal}>{signal}</li>)}</ul> : <p>No unusually strong signal was measured in this window; the baseline continuity score is still shown.</p>}</div>
                         <div className="boundary-controls"><label>IN <input aria-label="Clip in point seconds" type="number" min="0" max={source?.metadata.duration} step="0.1" value={startDraft} onChange={(event) => setStartDraft(event.target.value)} /></label><span>→</span><label>OUT <input aria-label="Clip out point seconds" type="number" min="0" max={source?.metadata.duration} step="0.1" value={endDraft} onChange={(event) => setEndDraft(event.target.value)} /></label><button className="button-mini" onClick={() => void updateCandidate({ start: Number(startDraft), end: Number(endDraft) })}>SAVE BOUNDARIES</button></div>
-                        <div className="aspect-row"><span>OUTPUT RATIO</span><div className="aspect-buttons">{['9:16', '1:1', '16:9'].map((value) => <button key={value} className={aspect === value ? 'chosen' : ''} onClick={() => chooseAspect(value)}>{value}</button>)}</div></div>
+                        <div className="aspect-row"><span>OUTPUT RATIO</span><div className="aspect-buttons">{['9:16', '1:1', '16:9'].map((value) => <button key={value} className={aspect === value ? 'chosen' : ''} onClick={() => { setAspect(value); if (candidate.aspect !== value) setRegion(null) }}>{value}</button>)}</div></div>
 
-                        <div className="automatic-tracking-box">
-                          <div className="tracking-box-head"><div><span className="eyebrow">03 / LOCAL VISUAL INTELLIGENCE</span><strong>{candidate.subjectDetection ? `${candidate.subjectDetection.tracks.length} person track(s) · ${candidate.subjectDetection.sampleCount} samples` : 'No automatic person analysis yet'}</strong></div><span className="tracking-method">MOVENET / CPU</span></div>
-                          <p>Run the pinned MoveNet model locally on this candidate. It produces person boxes and 17 COCO pose landmarks where visible. Track IDs are short-term spatial associations, not identity recognition or re-identification.</p>
-                          <button className="button-secondary detect-button" onClick={() => void startAutomaticDetection()} disabled={busy || !candidate}>{job?.kind === 'AUTO_DETECTION' && busy ? 'DETECTING PEOPLE…' : candidate.subjectDetection ? 'RUN DETECTION AGAIN' : 'DETECT PEOPLE IN CANDIDATE'}</button>
-                          {candidate.subjectDetection && candidate.subjectDetection.tracks.length > 0 ? <>
-                            <label className="subject-select-label" htmlFor="detected-subject">SELECT A DETECTED PERSON</label>
-                            <select className="subject-select" id="detected-subject" value={selectedTrackId} onChange={(event) => setSelectedTrackId(event.target.value)} disabled={busy}>{candidate.subjectDetection.tracks.map((track) => <option key={track.trackId} value={track.trackId}>{track.trackId} · {Math.round(track.meanConfidence * 100)}% · {track.state} · {track.visibleFrames} frames</option>)}</select>
-                            {selectedTrack && <div className="tracking-readout"><span>AT {formatDuration(currentTime)} / {selectedObservation?.visibility?.toUpperCase() ?? 'NO SAMPLE'}</span><strong>{selectedObservation ? `${Math.round(selectedObservation.confidence * 100)}% frame confidence` : 'No observation at this time'}</strong><span>{poseLandmarks.length} visible pose landmarks · {selectedTrack.identityUncertain ? 'identity uncertain' : 'short-term ID'}</span></div>}
-                            <div className="framing-controls"><label htmlFor="framing-mode">AUTOMATIC FRAMING<select id="framing-mode" value={framingMode} onChange={(event) => setFramingMode(event.target.value as FramingMode)} disabled={busy}><option value="full_body_follow">Full body follow</option><option value="performer_follow">Performer follow</option></select></label><button className="button-primary" onClick={() => void applyAutomaticFraming()} disabled={busy || !selectedTrackId}>BUILD CROP PATH <span>↗</span></button></div>
-                          </> : candidate.subjectDetection ? <p className="no-detections">No person tracks passed the detection threshold in these samples. Try another candidate or use manual tracking.</p> : <p className="detection-empty">Automatic detections and pose landmarks are saved with the candidate after analysis.</p>}
-                          {candidate.subjectDetection?.warnings.map((warning) => <div className="crop-warning" key={warning}>! {warning}</div>)}
-                          {selectedTrack?.warnings.map((warning) => <div className="crop-warning" key={warning}>! {warning}</div>)}
+                        <div className="vision-box">
+                          <div className="tracking-box-head"><div><span className="eyebrow">AUTOMATIC VISION</span><strong>{vision ? (vision.subjects.length ? vision.subjects.length + ' person(s) detected' : 'No people detected yet') : 'No people detection yet'}</strong></div><span className="tracking-method">DETECT · SELECT · FOLLOW</span></div>
+                          <p>Automatic people detection finds visible performers and estimates body pose on this machine. Select one person and the camera follows their whole body through the clip. The manual target below stays available as a fallback.</p>
+                          <div className="tracking-actions">
+                            <button className="button-secondary" onClick={() => void startPeopleDetection()} disabled={!source || busy || uploading}>{job?.kind === 'DETECTION' && busy ? 'DETECTING PEOPLE…' : vision ? 'RE-DETECT PEOPLE' : 'DETECT PEOPLE'}</button>
+                            <button className="button-primary button-compact" onClick={() => void beginVisionTracking()} disabled={!vision || !selectedSubjectId || busy}>{job?.kind === 'TRACKING' && busy ? 'FOLLOWING…' : 'TRACK SELECTED PERFORMER'}<span>↗</span></button>
+                          </div>
+                          {vision?.warnings?.map((warning) => <div key={warning} className="crop-warning">! {warning}</div>)}
+                          {vision && vision.subjects.length > 0 && (
+                            <div className="vision-subjects" role="list" aria-label="Detected people">
+                              {vision.subjects.map((subjectItem) => (
+                                <button key={subjectItem.id} className={'vision-subject-choice' + (selectedSubjectId === subjectItem.id ? ' selected' : '')} onClick={() => setSelectedSubjectId(subjectItem.id)}>
+                                  <span className="vision-subject-name">{subjectItem.label}</span>
+                                  <span className="vision-subject-meta">{Math.round(subjectItem.meanConfidence * 100)}% detection · {subjectItem.frames} samples · {formatDuration(subjectItem.firstSeen)}–{formatDuration(subjectItem.lastSeen)}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {vision && vision.subjects.length === 0 && <div className="crop-warning">! No people were detected in this source. Use the manual target box below instead.</div>}
+                          {visionTrack && nearestVisionPoint && (
+                            <div className="vision-track-status">
+                              <span>{Math.round((nearestVisionPoint.confidence ?? 0) * 100)}% tracking now</span>
+                              <span>{(nearestVisionPoint.visibility ?? '').replaceAll('_', ' ')}</span>
+                              <span>{nearestVisionPoint.landmarks ? nearestVisionPoint.landmarks.length + ' landmarks' : 'no pose this frame'}</span>
+                            </div>
+                          )}
                         </div>
 
-                        <div className="tracking-box"><div className="tracking-box-head"><div><span className="eyebrow">04 / MANUAL FALLBACK</span><strong>{candidate.track ? `${Math.round(candidate.track.meanConfidence * 100)}% mean match confidence` : 'No manual template track yet'}</strong></div><span className="tracking-method">GRAYSCALE TEMPLATE</span></div><p>Choose this method when automatic person detection is unavailable or unsuitable. It follows an operator-selected image region and remains independent from automatic pose data.</p><div className="tracking-actions"><button className="button-secondary" onClick={() => { setRegion(null); setSelectionStart(null); setSelectionEnd(null); setSelecting(true); if (videoRef.current) { videoRef.current.pause(); videoRef.current.currentTime = candidate.start } frameRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }} disabled={!source || selecting || busy}> {selecting ? 'DRAW A TARGET BOX ABOVE' : region ? 'RESELECT SUBJECT' : 'MARK SUBJECT AT CLIP START'}</button><button className="button-primary button-compact" onClick={() => void beginTracking()} disabled={!region || busy}>{job?.kind === 'TRACKING' && busy ? 'TRACKING…' : 'TRACK & FRAME'}<span>↗</span></button></div>{candidate.cropWarnings?.map((warning, index) => <div key={`${warning}-${index}`} className="crop-warning">! {warning}</div>)}{candidate.cropPlan && <div className="crop-summary">Crop path: {candidate.cropPlan.keyframes.length} keyframes · {candidate.cropPlan.cropWidth} × {candidate.cropPlan.cropHeight} source pixels · {candidate.cropPlan.aspect}</div>}</div>
+                        <div className="tracking-box"><div className="tracking-box-head"><div><span className="eyebrow">03 / SUBJECT & FRAMING</span><strong>{candidate.track ? `${Math.round(candidate.track.meanConfidence * 100)}% mean match confidence` : 'No subject track yet'}</strong></div><span className="tracking-method">{candidate.track?.method === 'vision_pose_tracking' ? 'AUTO VISION · FULL-BODY FOLLOW' : 'MANUAL TARGET'}</span></div><p>At the clip in-point, drag around one visible subject. This local tracker follows a grayscale image template; it does not infer body pose or identity.</p><div className="tracking-actions"><button className="button-secondary" onClick={() => { setRegion(null); setSelectionStart(null); setSelectionEnd(null); setSelecting(true); if (videoRef.current) { videoRef.current.pause(); videoRef.current.currentTime = candidate.start } frameRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }} disabled={!source || selecting || busy}> {selecting ? 'DRAW A TARGET BOX ABOVE' : region ? 'RESELECT SUBJECT' : 'MARK SUBJECT AT CLIP START'}</button><button className="button-primary button-compact" onClick={() => void beginTracking()} disabled={!region || busy}>{job?.kind === 'TRACKING' && busy ? 'TRACKING…' : 'TRACK & FRAME'}<span>↗</span></button></div>{candidate.cropWarnings?.map((warning) => <div key={warning} className="crop-warning">! {warning}</div>)}{candidate.cropPlan && <div className="crop-summary">Crop path: {candidate.cropPlan.keyframes.length} keyframes · {candidate.cropPlan.cropWidth} × {candidate.cropPlan.cropHeight} source pixels · {candidate.cropPlan.aspect}</div>}</div>
 
                         <div className="review-actions"><div className="review-note"><span>RIGHTS / {candidate.rightsStatus.replaceAll('_', ' ')}</span><small>Technical export does not establish publication permission.</small></div><button className="button-secondary reject-button" onClick={() => void updateCandidate({ reviewStatus: 'REJECTED' })} disabled={busy}>REJECT</button><button className="button-primary button-compact" onClick={() => void updateCandidate({ reviewStatus: 'APPROVED' })} disabled={busy}>APPROVE CLIP <span>✓</span></button></div>
                         {candidate.reviewStatus === 'APPROVED' && <div className="render-actions"><span>APPROVED / READY TO RENDER</span><button className="button-primary" onClick={() => void startRender()} disabled={busy || !candidate.cropPlan || candidate.cropPlan.aspect !== aspect}>RENDER {aspect} <span>↗</span></button></div>}

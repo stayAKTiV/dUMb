@@ -8,16 +8,11 @@
   "scripts": {
     "dev": "node src/cli.mjs",
     "start": "node src/cli.mjs",
-    "test": "node --test --test-concurrency=1"
+    "test": "node --test"
   },
   "dependencies": {
-    "@tensorflow-models/pose-detection": "2.1.3",
-    "@tensorflow/tfjs": "4.22.0",
-    "@tensorflow/tfjs-backend-cpu": "4.22.0"
-  },
-  "overrides": {
-    "@tensorflow-models/pose-detection": {
-      "rimraf": "6.1.5"
-    }
+    "@tensorflow/tfjs-backend-wasm": "4.22.0",
+    "@tensorflow/tfjs-converter": "4.22.0",
+    "@vladmandic/human": "3.3.6"
   }
 }
