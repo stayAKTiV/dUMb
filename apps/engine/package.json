@@ -1,0 +1,18 @@
+{
+  "name": "@dumb/intelligent-clipping-engine",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "node src/cli.mjs",
+    "start": "node src/cli.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@tensorflow/tfjs-backend-wasm": "4.22.0",
+    "@tensorflow/tfjs-converter": "4.22.0",
+    "@vladmandic/human": "3.3.6"
+  }
+}
