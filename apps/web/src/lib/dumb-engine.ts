@@ -121,6 +121,42 @@ export type ExportAsset = {
   fileUrl: string
 }
 
+export type AudioLoudnessPoint = { integratedLufs: number; truePeakDbtp: number; lra: number }
+
+export type AudioMasterExport = {
+  id: string
+  jobId: string
+  sourceId: string
+  projectId: string
+  kind: 'AUDIO_MASTER'
+  fileName: string
+  distributionFileName: string
+  status: string
+  profile: string
+  targetLufs: number
+  truePeakCeiling: number
+  loudnessRange: number
+  duration: number
+  sizeBytes: number
+  distributionSizeBytes: number
+  channels: number | null
+  sampleRate: number
+  bitDepth: number
+  loudness: { input: AudioLoudnessPoint; master: AudioLoudnessPoint; distribution: AudioLoudnessPoint }
+  validatedAt: string
+  createdAt: string
+  rightsStatus: RightsStatus
+  masterUrl: string
+  distributionUrl: string
+  fileUrl: string
+}
+
+export type ProjectExport = ExportAsset | AudioMasterExport
+
+export function isAudioExport(asset: ProjectExport): asset is AudioMasterExport {
+  return asset.kind === 'AUDIO_MASTER'
+}
+
 export type Project = {
   id: string
   name: string
@@ -140,7 +176,7 @@ export type Project = {
     supportingEvidence: string
   }
   sources: Source[]
-  exports: ExportAsset[]
+  exports: ProjectExport[]
   uploadSessions?: UploadSession[]
   archives?: ArchiveRecord[]
   clipDuration?: number
