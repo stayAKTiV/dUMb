@@ -28,7 +28,7 @@ test('real media pipeline: ingest, analyze, track, crop, review, render and vali
     '-hide_banner', '-loglevel', 'error', '-y',
     '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=12:d=8',
     '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=8',
-    '-vf', "drawbox=x='20+20*t':y=35:w=42:h=80:color=white:t=fill",
+    '-vf', "geq=lum='if(between(X,20+2*N,62+2*N)*between(Y,35,115),255,0)':cb=128:cr=128",
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', fixture,
   ], { encoding: 'utf8', timeout: 30_000 });
   assert.equal(generated.status, 0, `synthetic source generation failed: ${generated.stderr}`);
