@@ -36,6 +36,16 @@ export function buildRestorationChain(options = {}, diagnosis = {}) {
     });
   }
   const noise = NOISE_PRESETS[noiseReduction];
+  // Apply highpass BEFORE afftdn — denoising after highpass avoids
+  // the denoiser trying to reduce noise in frequencies that were already
+  // removed, which can introduce artifacts.
+  if (highpassHz && highpassHz > 0) {
+    stages.push({
+      id: 'rumble', processor: 'highpass',
+      filter: `highpass=f=${highpassHz}`,
+      reason: `Remove rumble and handling noise below ${highpassHz} Hz.`,
+    });
+  }
   if (noise) {
     stages.push({
       id: 'denoise', processor: 'afftdn',
@@ -53,13 +63,6 @@ export function buildRestorationChain(options = {}, diagnosis = {}) {
         reason: `Mains hum notch at ${f} Hz.`,
       });
     }
-  }
-  if (highpassHz && highpassHz > 0) {
-    stages.push({
-      id: 'rumble', processor: 'highpass',
-      filter: `highpass=f=${highpassHz}`,
-      reason: `Remove rumble and handling noise below ${highpassHz} Hz.`,
-    });
   }
   return stages;
 }
