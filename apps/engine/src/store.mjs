@@ -139,6 +139,11 @@ export function publicProject(project) {
       mediaUrl: `/api/sources/${source.id}/file`,
       posterUrl: posterPath ? `/api/sources/${source.id}/poster` : null,
     })),
-    exports: project.exports.map(({ filePath, ...asset }) => ({ ...asset, fileUrl: `/api/exports/${asset.id}/file` })),
+    exports: project.exports.map(({ filePath, distributionFilePath, ...asset }) => ({
+      ...asset,
+      hasMediaFile: Boolean(filePath),
+      fileUrl: `/api/exports/${asset.id}/file`,
+      ...(asset.kind === 'AUDIO_MASTER' ? { masterUrl: `/api/audio-exports/${asset.id}/master`, distributionUrl: `/api/audio-exports/${asset.id}/distribution` } : {}),
+    })),
   };
 }

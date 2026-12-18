@@ -2,20 +2,21 @@ import { createServer as createHttpServer } from 'node:http';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve, basename, sep } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { generateCandidates, generateCropPlan, PROFILES, canTransition, normalizeAspect } from './core.mjs';
 import { analyzeMedia, generatePoster, probeMedia, renderClip, sourceExtension, trackManualSubject } from './media.mjs';
 import { detectPeopleInSource, trackPerformerInWindow } from './vision/pipeline.mjs';
 import { validateVisionTrack } from './vision/contract.mjs';
+import { AUDIO_MASTERING_PROFILES, detectAudioStreams, masterPodcastAudio, validateMasteringConfig } from './audio.mjs';
 import { JsonStore, publicProject } from './store.mjs';
 
 const RIGHTS = new Set(['ORIGINAL', 'LICENSED', 'AUTHORIZED', 'PUBLIC_DOMAIN', 'CREATIVE_COMMONS', 'FAIR_USE_REVIEW', 'FAIR_DEALING_REVIEW', 'UNKNOWN', 'RESTRICTED']);
 const HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const DEFAULT_ORIGINS = new Set(['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:8788', 'http://127.0.0.1:8788']);
-const INCOMPLETE_JOB_STATES = new Set(['INGESTED', 'PROBING', 'PREPARING', 'ANALYSING', 'DETECTING_SUBJECTS', 'TRACKING', 'GENERATING_CANDIDATES', 'RENDER_QUEUED', 'RENDERING', 'VALIDATING']);
+const INCOMPLETE_JOB_STATES = new Set(['INGESTED', 'PROBING', 'PREPARING', 'ANALYSING', 'DETECTING_SUBJECTS', 'TRACKING', 'GENERATING_CANDIDATES', 'RENDER_QUEUED', 'RENDERING', 'VALIDATING', 'AUDIO_QUEUED', 'ANALYSING_LOUDNESS', 'MASTERING', 'AUDIO_VALIDATING']);
 
 function json(response, statusCode, payload, headers = {}) {
   const body = JSON.stringify(payload);
@@ -77,10 +78,20 @@ function contentDisposition(name, kind = 'attachment') {
 
 function fail(message, statusCode = 400) { throw Object.assign(new Error(message), { statusCode }); }
 
+// Remove one render/mastering attempt directory. A failed or cancelled attempt's
+// partial output has no export record and belongs to no other job (fresh UUID per
+// attempt); cleanup failures are swallowed so the original error is never masked.
+async function discardAttempt(dirPath) {
+  if (!dirPath) return;
+  try { await rm(resolve(dirPath), { recursive: true, force: true }); }
+  catch { /* the processing error that triggered cleanup takes priority */ }
+}
+
 function mediaContentType(name) {
   return {
     '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
     '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo', '.mpeg': 'video/mpeg', '.mpg': 'video/mpeg',
+    '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.flac': 'audio/flac',
   }[extname(name).toLowerCase()] ?? 'application/octet-stream';
 }
 
@@ -129,21 +140,29 @@ function setJobState(job, state, progress, message) {
 }
 
 function createPublicJob(job) {
-  const { errorPath, ...safe } = job;
+  const { errorPath, attemptPath, ...safe } = job;
   return safe;
 }
 
 export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DATA_DIR ?? join(process.env.HOME ?? process.cwd(), '.dumb', 'intelligent-clipping'), maxUploadBytes = Number(process.env.DUMB_ENGINE_MAX_UPLOAD_BYTES ?? 20 * 1024 ** 3), allowedOrigins = configuredOrigins() } = {}) {
   const root = resolve(dataDir);
   const store = await new JsonStore(root).init();
+  const persistedExportIds = new Set((await store.listProjects()).flatMap((project) => project.exports.map((asset) => asset.id)));
   for (const job of await store.listJobs()) {
-    if (!INCOMPLETE_JOB_STATES.has(job.status)) continue;
-    await store.mutateJob(job.id, (record) => {
-      record.status = 'FAILED';
-      record.message = 'Interrupted by local engine restart; retry this operation from the project.';
-      record.error = 'The local processing worker stopped before this job completed.';
-      record.updatedAt = new Date().toISOString();
-    });
+    if (INCOMPLETE_JOB_STATES.has(job.status)) {
+      await store.mutateJob(job.id, (record) => {
+        record.status = 'FAILED';
+        record.message = 'Interrupted by local engine restart; retry this operation from the project.';
+        record.error = 'The local processing worker stopped before this job completed.';
+        record.updatedAt = new Date().toISOString();
+      });
+    }
+    if (!job.attemptPath) continue;
+    const resolvedAttempt = resolve(job.attemptPath);
+    if (persistedExportIds.has(basename(resolvedAttempt))) continue;
+    if (!resolvedAttempt.startsWith(root + sep)) continue;
+    await discardAttempt(job.attemptPath);
+    await store.mutateJob(job.id, (record) => { delete record.attemptPath; }).catch(() => {});
   }
   const active = new Map();
   const server = createHttpServer((request, response) => {
@@ -332,9 +351,83 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
     await store.mutateJob(jobId, (job) => { if (job.status === 'TRACKING' || job.status === 'RENDERING') { job.progress = Math.max(0, Math.min(98, Math.round(progress))); job.message = message; } });
   }
 
+  async function runAudioMastering(job, config) {
+    const controller = new AbortController();
+    active.set(job.id, controller);
+    let attemptDir = null;
+    let persisted = false;
+    try {
+      const located = await store.findSource(job.sourceId);
+      if (!located) fail('Source not found', 404);
+      const { source, project } = located;
+      await setProgress(job.id, 'ANALYSING_LOUDNESS', 5, 'Detecting audio streams with FFprobe.');
+      const streams = await detectAudioStreams(source.filePath);
+      if (!streams.hasAudio) fail('This source contains no audio stream to master.', 422);
+      const outputId = randomUUID();
+      const paths = sourcePaths(project.id, source.id, sourceExtension(source.originalFilename));
+      attemptDir = join(paths.exports, outputId);
+      await store.mutateJob(job.id, (record) => { record.attemptPath = attemptDir; }).catch(() => {});
+      const baseName = sanitizeFilename(project.name);
+      const masterName = `${baseName}-podcast-master-48k24-${outputId.slice(0, 8)}.wav`;
+      const distributionName = `${baseName}-podcast-distribution-192k-${outputId.slice(0, 8)}.mp3`;
+      const result = await masterPodcastAudio({
+        sourcePath: source.filePath,
+        destinationPath: join(paths.exports, outputId, masterName),
+        distributionPath: join(paths.exports, outputId, distributionName),
+        config, signal: controller.signal,
+        onProgress: ({ stage, progress, message }) => {
+          const state = stage === 'PROBING' || stage === 'MEASURING' ? 'ANALYSING_LOUDNESS' : stage === 'MASTERING' ? 'MASTERING' : 'AUDIO_VALIDATING';
+          void setProgress(job.id, state, progress, message).catch(() => {});
+        },
+      });
+      const exportRecord = {
+        id: outputId, kind: 'AUDIO_MASTER', jobId: job.id, sourceId: source.id, projectId: project.id,
+        fileName: masterName, filePath: result.master.path,
+        distributionFileName: distributionName, distributionFilePath: result.distribution.path,
+        status: 'EXPORTED', profile: result.config.profile, targetLufs: result.config.targetLufs,
+        truePeakCeiling: result.config.truePeakCeiling, loudnessRange: result.config.loudnessRange,
+        duration: result.master.metadata.duration, sizeBytes: result.master.sizeBytes,
+        distributionSizeBytes: result.distribution.sizeBytes,
+        channels: result.master.metadata.channels, sampleRate: result.master.metadata.sampleRate,
+        bitDepth: result.master.metadata.bitDepth,
+        loudness: {
+          input: { integratedLufs: result.measurement.inputI, truePeakDbtp: result.measurement.inputTp, lra: result.measurement.inputLra, thresholdLufs: result.measurement.inputThresh },
+          master: { integratedLufs: result.master.verification.inputI, truePeakDbtp: result.master.verification.inputTp, lra: result.master.verification.inputLra },
+          distribution: { integratedLufs: result.distribution.verification.inputI, truePeakDbtp: result.distribution.verification.inputTp, lra: result.distribution.verification.inputLra },
+        },
+        metadata: result.master.metadata, distributionMetadata: result.distribution.metadata,
+        validatedAt: result.completedAt, createdAt: new Date().toISOString(), rightsStatus: project.rights.status,
+      };
+      await store.mutateProject(project.id, (record) => { record.exports.push(exportRecord); });
+      persisted = true;
+      await store.mutateSource(source.id, (record) => {
+        record.state = 'EXPORTED';
+        record.exports ??= [];
+        record.exports.push(outputId);
+      });
+      await setProgress(job.id, 'AUDIO_VALIDATING', 96, 'Master and distribution copy decoded, measured and validated.');
+      // Persist the result before the terminal EXPORTED status: a client polling for
+      // EXPORTED must never observe the status without its result payload.
+      await store.mutateJob(job.id, (record) => {
+        record.completedAt = new Date().toISOString();
+        record.result = { exportId: outputId, masterUrl: `/api/audio-exports/${outputId}/master`, distributionUrl: `/api/audio-exports/${outputId}/distribution`, integratedLufs: result.master.verification.inputI, truePeakDbtp: result.master.verification.inputTp, loudnessRange: result.master.verification.inputLra, duration: result.master.metadata.duration };
+      });
+      await setProgress(job.id, 'EXPORTED', 100, `Mastered audio verified at ${result.master.verification.inputI.toFixed(1)} LUFS / ${result.master.verification.inputTp.toFixed(1)} dBTP; export is ready.`);
+    } catch (error) {
+      const current = await store.getJob(job.id);
+      const cancelled = current?.status === 'CANCELLED' || controller.signal.aborted;
+      if (!persisted) await discardAttempt(attemptDir);
+      if (cancelled) return;
+      await store.mutateJob(job.id, (record) => { record.status = 'FAILED'; record.error = error.message; record.message = 'Audio mastering failed'; record.updatedAt = new Date().toISOString(); }).catch(() => {});
+      await store.mutateSource(job.sourceId, (source) => { source.state = 'FAILED'; source.failure = error.message; }).catch(() => {});
+    } finally { active.delete(job.id); }
+  }
+
   async function runRender(job, candidateId, aspect) {
     const controller = new AbortController();
     active.set(job.id, controller);
+    let attemptDir = null;
+    let persisted = false;
     try {
       const located = await store.findSource(job.sourceId);
       const candidate = located?.source.candidates.find((item) => item.id === candidateId);
@@ -342,6 +435,8 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
       await setProgress(job.id, 'RENDERING', 5, 'Encoding the approved clip with FFmpeg.');
       const outputId = randomUUID();
       const paths = sourcePaths(located.project.id, located.source.id, sourceExtension(located.source.originalFilename));
+      attemptDir = join(paths.exports, outputId);
+      await store.mutateJob(job.id, (record) => { record.attemptPath = attemptDir; }).catch(() => {});
       const fileName = `${sanitizeFilename(located.project.name)}-${Math.round(candidate.start)}s-${aspect.replace(':', 'x')}-${outputId.slice(0, 8)}.mp4`;
       const outputPath = join(paths.exports, outputId, fileName);
       const result = await renderClip({
@@ -356,6 +451,7 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         metadata: result.metadata, validatedAt: result.validatedAt, createdAt: new Date().toISOString(), rightsStatus: located.project.rights.status,
       };
       await store.mutateProject(located.project.id, (project) => { project.exports.push(exportRecord); });
+      persisted = true;
       await store.mutateSource(located.source.id, (source) => {
         source.state = 'EXPORTED';
         source.exports ??= [];
@@ -368,7 +464,9 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
       await setProgress(job.id, 'EXPORTED', 100, 'Output decoded and validated; export is ready.');
     } catch (error) {
       const current = await store.getJob(job.id);
-      if (current?.status === 'CANCELLED' || controller.signal.aborted) return;
+      const cancelled = current?.status === 'CANCELLED' || controller.signal.aborted;
+      if (!persisted) await discardAttempt(attemptDir);
+      if (cancelled) return;
       await store.mutateJob(job.id, (record) => { record.status = 'FAILED'; record.error = error.message; record.message = 'Render or validation failed'; record.updatedAt = new Date().toISOString(); }).catch(() => {});
     } finally { active.delete(job.id); }
   }
@@ -486,6 +584,20 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
         void runVisionDetection(job);
         json(response, 202, { job: createPublicJob(job) }, headers); return;
       }
+      if (method === 'POST' && parts[3] === 'master-audio') {
+        const body = await readJson(request);
+        const sourceMetadata = located.source.metadata;
+        const suggestedProfile = sourceMetadata?.channels === 1 ? 'mono' : 'stereo';
+        let config;
+        try { config = validateMasteringConfig({ ...body, profile: body.profile ?? suggestedProfile }); }
+        catch (error) { fail(error.message); }
+        const existing = (await store.listJobs({ sourceId })).find((job) => job.kind === 'AUDIO_MASTER' && ['AUDIO_QUEUED', 'ANALYSING_LOUDNESS', 'MASTERING', 'AUDIO_VALIDATING'].includes(job.status));
+        if (existing) { json(response, 202, { job: createPublicJob(existing) }, headers); return; }
+        const job = { id: randomUUID(), kind: 'AUDIO_MASTER', projectId: located.project.id, sourceId, status: 'AUDIO_QUEUED', progress: 0, message: 'Podcast audio mastering queued', profile: config.profile, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        await store.addJob(job);
+        void runAudioMastering(job, config);
+        json(response, 202, { job: createPublicJob(job) }, headers); return;
+      }
     }
 
     if (method === 'GET' && parts[0] === 'api' && parts[1] === 'jobs' && parts[2]) {
@@ -574,8 +686,20 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
 
     if (method === 'GET' && url.pathname === '/api/exports') {
       const projects = await store.listProjects();
-      const exports = projects.flatMap((project) => project.exports.map(({ filePath, ...asset }) => ({ ...asset, fileUrl: `/api/exports/${asset.id}/file`, projectName: project.name })));
+      const exports = projects.flatMap((project) => project.exports.map(({ filePath, distributionFilePath, ...asset }) => ({
+        ...asset,
+        fileUrl: `/api/exports/${asset.id}/file`,
+        projectName: project.name,
+        ...(asset.kind === 'AUDIO_MASTER' ? { masterUrl: `/api/audio-exports/${asset.id}/master`, distributionUrl: `/api/audio-exports/${asset.id}/distribution` } : {}),
+      })));
       json(response, 200, { exports }, headers); return;
+    }
+    if (method === 'GET' && parts[0] === 'api' && parts[1] === 'audio-exports' && parts[2] && (parts[3] === 'master' || parts[3] === 'distribution')) {
+      const exportId = ensureUUID(parts[2], 'Export ID');
+      const asset = (await store.listProjects()).flatMap((project) => project.exports).find((item) => item.id === exportId);
+      if (!asset || asset.kind !== 'AUDIO_MASTER') fail('Audio export not found', 404);
+      if (parts[3] === 'master') { sendFile(request, response, asset.filePath, asset.fileName, headers); return; }
+      sendFile(request, response, asset.distributionFilePath, asset.distributionFileName, headers); return;
     }
     if (method === 'GET' && parts[0] === 'api' && parts[1] === 'exports' && parts[2] && parts[3] === 'file') {
       const exportId = ensureUUID(parts[2], 'Export ID');

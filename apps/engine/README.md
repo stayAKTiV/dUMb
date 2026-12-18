@@ -1,88 +1,89 @@
-# dUMb Intelligent Clipping Engine
+# dUMb Intelligent Clipping Engine (local runtime)
 
-This package runs the local media-processing service for dUMb. It keeps source video and exports on the operator’s machine, uses the system FFmpeg tools, and stores project/job state in an atomically replaced JSON file. Heavy analysis, vision inference, and rendering run outside the web request handler.
+This package is an isolated, loopback-only processing service for the dUMb clipping workflow. It keeps source media and render work on the operator’s machine instead of sending large files to the Cloudflare Worker. Project data and job state are stored as an atomically replaced JSON document; source, poster and validated export files are stored separately beneath the configured data directory.
 
-## Requirements
+The service uses the system `ffprobe` and `ffmpeg` executables as child processes (arguments are passed without a shell). It does not download media, send it to a paid API, publish clips, or bundle a second FFmpeg installation. Keep the repository’s existing FFmpeg setup and its notices unchanged. The existing pinned FFmpeg 8.1.3 build manifest describes LGPL-2.1-or-later shared libraries only, with FFmpeg programs and filters disabled; it is not an ffmpeg CLI. This runtime therefore requires a locally installed `ffmpeg` and `ffprobe` on `PATH`. The integration test checks the local binaries and skips only when they are absent.
 
-- Node.js 22.12 or newer and npm.
-- `ffmpeg` and `ffprobe` on `PATH`. The local build must support the required H.264 and AAC codecs for the integration tests and matching output codecs for renders.
-- For automatic person detection, the pinned MoveNet model must be installed locally. Manual grayscale-template tracking remains available if the model is absent or unsuitable.
+## Requirements and supported media
 
-The engine does not bundle FFmpeg or call a hosted inference API. The repository’s existing FFmpeg manifest describes LGPL shared libraries, not the FFmpeg command-line tools. Install FFmpeg using a distribution appropriate to the operator’s platform and review its codecs and licence there.
+- Node.js 22.12 or newer.
+- `ffmpeg` and `ffprobe` installed and discoverable on `PATH`.
+- Input must contain a decodable video stream with positive duration and dimensions. A filename extension or browser MIME type is not accepted as proof of format; FFprobe validates the uploaded content.
+- Supported input codecs/containers depend on the locally installed FFmpeg build. MP4/H.264/AAC is the recommended baseline. Audio is optional; audio-less files are ingested and clearly reported.
+- Output is MP4/H.264/AAC (AAC is included when the source has audio) at 1080×1920 (9:16), 1080×1080 (1:1), or 1920×1080 (16:9). Small crop regions may be upscaled; the crop planner emits resolution warnings.
 
-## Install and run
+## Podcast audio mastering (Build 03)
 
-From the repository root, install the engine’s locked dependencies and download the checksum-pinned model once:
+`POST /api/sources/:sourceId/master-audio` runs a real two-pass EBU R128 mastering chain over an imported source's audio with the system FFmpeg: FFprobe audio-stream detection, voice EQ and dynamics (70 Hz high-pass, boom shelf, presence bell, 2.5:1 compressor), loudness normalization, true-peak limiting, then a 48 kHz / 24-bit WAV master plus a 48 kHz 192 kbps MP3 distribution copy. Both outputs are re-probed, fully decoded and re-measured before the export record is written; a master is only exported when measured loudness is within ±1 LU of the target and true peak within +0.5 dB of the ceiling. The source file is opened read-only and is never modified.
 
-```sh
-cd apps/engine
-npm ci
-node src/vision/install-model.mjs
-```
+Profiles: `stereo` → −16 LUFS, `mono` → −19 LUFS; true-peak ceiling −1.5 dBTP and loudness range 11 LU by default (`targetLufs`, `truePeakCeiling` and `loudnessRange` are configurable per request within documented bounds). The mono profile is selected automatically for single-channel sources. The full contract, processing details, the hardware adapter interface for future capture devices, and limitations are documented in `docs/AUDIO_MASTERING.md`. Audio mastering is post-production only; it is not a real-time microphone processor.
 
-The MoveNet MultiPose Lightning v1 archive is about 8.8 MB; its extracted graph and weight shards are about 8.9 MB. The installer checks the pinned archive size and SHA-256, each extracted file, and the graph manifest. Weights are stored outside Git under `~/.dumb/models/movenet-multipose-lightning-v1`. Set `DUMB_ENGINE_MODELS_DIR` to change the model root; the installer appends the model ID to that directory. The worker reads only this verified local copy.
+## Start the service
 
-The model uses TensorFlow.js CPU (`@tensorflow-models/pose-detection@2.1.3`, `@tensorflow/tfjs@4.22.0`, and `@tensorflow/tfjs-backend-cpu@4.22.0`). Its inference runs in a worker thread, not on the HTTP event loop. The pure JavaScript CPU backend avoids native TensorFlow bindings and a GPU requirement, but is slower than an optional native backend.
-
-Start the engine and web UI in separate terminals from the repository root:
+From the repository root:
 
 ```sh
 moon run engine:dev
-moon run web:dev
 ```
 
-The service binds to `http://127.0.0.1:8788` and refuses non-loopback binds. Set `DUMB_ENGINE_PORT` to change the port, `DUMB_ENGINE_DATA_DIR` to select a data directory (default `~/.dumb/intelligent-clipping`), and `DUMB_ENGINE_MAX_UPLOAD_BYTES` to adjust the upload limit (default 20 GiB). The default browser origins are `http://localhost:5173`, `http://127.0.0.1:5173`, `http://localhost:8788`, and `http://127.0.0.1:8788`. Add exact HTTP(S) origins with `DUMB_ENGINE_ALLOWED_ORIGINS`; wildcard origins and paths are rejected.
-
-## Processing workflow and API
-
-The service exposes its JSON API under `/api`:
-
-1. `POST /api/projects` with a project name and profile creates a persisted project. Supported profiles are `wildlife`, `comedy`, `animation`, `action`, `anime`, `boxing`, `biography`, `horror_tv`, `horror_film`, and `football`.
-2. `POST /api/projects/:projectId/sources` streams the original bytes to a managed local file. Set `X-File-Name` to the original filename. FFprobe validates the actual media streams and returns metadata.
-3. `POST /api/sources/:sourceId/analyze` queues the existing visual/audio-signal analysis and profile-weighted candidate generation. It samples one scaled grayscale frame per second, measures frame differences and sustained scene changes, and measures one-second mono RMS audio energy. These signals are not semantic event recognition.
-4. `POST /api/candidates/:candidateId/detect` runs local human detection over the candidate. The optional `sampleFps` value is limited to 0.5–2. The service decodes scaled RGB frames, performs MoveNet inference in an isolated worker, associates detections across samples, and persists person tracks, observations, model metadata, and warnings on the candidate.
-5. `POST /api/candidates/:candidateId/automatic-framing` accepts `{ "trackId": "person-1", "aspect": "9:16", "mode": "full_body_follow" }`. It uses that track’s timestamped observations and full-body envelope when available to save a crop path. The implemented modes are `full_body_follow` and `performer_follow` for `9:16`, `1:1`, and `16:9` outputs.
-6. `POST /api/candidates/:candidateId/track` remains the manual fallback. It accepts a normalized `region` (`x`, `y`, `width`, `height` in source-frame coordinates), a `seedTime`, and an `aspect`. It runs real FFmpeg grayscale template matching at 2 fps. The automatic and manual tracking records are independent.
-7. `PATCH /api/candidates/:candidateId` stores boundary changes, review status, and internal notes. Changing either boundary cancels in-flight detection/tracking/render work, clears stale tracking and crop data, and returns review to `PENDING`. Approve the current candidate before `POST /api/candidates/:candidateId/render` queues the existing FFmpeg render job.
-8. Before an export is marked `EXPORTED`, FFprobe checks its streams, dimensions and duration, and FFmpeg fully decodes the file. Validated metadata is persisted with the export. `GET /api/exports` lists exports, and `GET /api/exports/:exportId/file` supports byte ranges.
-9. `PATCH /api/projects/:projectId/rights` stores rights/provenance information. Technical detection, approval, and rendering never change publication-rights status. The engine does not publish clips.
-
-The React Clip Studio calls these APIs. It provides detection controls, track selection, a bounding-box/landmark overlay, confidence and visibility readouts, full-body and performer-follow controls, and a synchronized moving-crop preview. Its manual target-marking and grayscale-template workflow remains available.
-
-## Vision model and tracking behavior
-
-MoveNet MultiPose Lightning v1 is the only automatic detector currently implemented. The model page and TensorFlow.js package source identify Apache-2.0 licensing. The checked-in manifest pins the Kaggle artifact URL, archive checksum and all extracted-file checksums. The model emits up to six human poses with 17 COCO body keypoints. Detection boxes and landmarks are stored in normalized source-frame coordinates. For incomplete poses, the crop planner falls back to detector bounds and lowers confidence.
-
-Short-term association uses bounding-box overlap and spatial distance, with bounded motion prediction and a visible uncertainty warning when matches are ambiguous. A short missed sample can be marked lost and recovered within the configured gap. Track IDs are not identity recognition or re-identification; long occlusion, crossings, and re-entry can require operator review. Confidence values are model/heuristic scores, not calibrated probabilities. Low-confidence or lost observations hold the last reliable crop rather than making the camera chase them; warnings describe partial poses, uncertain identities, edge clipping, or crop-motion limits.
-
-Detection is limited to 180 seconds or 240 sampled frames per request, with at most six poses per frame. The current implementation does not detect animals, illustrated characters, sports objects, or non-human subjects. It does not classify actions or identify people. Only full-body follow and performer follow are implemented automatic framing modes; the other proposed composition modes remain future work.
-
-## Model and fixture licensing
-
-The TensorFlow.js pose-detection source and the version-pinned MoveNet MultiPose Lightning v1 model page identify Apache-2.0 licensing. Sources are [TensorFlow.js pose-detection](https://github.com/tensorflow/tfjs-models/blob/master/pose-detection/src/movenet/README.md), [the MoveNet model page](https://www.kaggle.com/models/google/movenet), and [the model-card license page](https://github.com/tensorflow/tfhub.dev/blob/master/assets/docs/google/models/movenet/multipose/lightning/tfjs/1.md). The installer writes a local model-license notice beside downloaded weights. The application requires operators to keep weight files outside Git.
-
-The mandatory real-inference test downloads the 43,252,983-byte Pixabay dance video 142030 to the operating system’s temporary directory and verifies SHA-256 `b5ee625e65c77c2cdf14a875f821f412a7248aac6037a0077d543eb15daabe33`. Its asset page names Matthias_Groeneveld and marks the video free for use under the [Pixabay Content License](https://pixabay.com/service/license-summary/). Pixabay permits free use and modification without required attribution, while noting that additional privacy, property, moral, or other rights may apply. The test footage is not committed or republished. Project and candidate rights status remains `UNKNOWN`; no performer release or publication permission is asserted.
-
-## Tests and CI
-
-Run the full engine suite with real prerequisites required, rather than silently skipped:
+Or directly:
 
 ```sh
 cd apps/engine
-DUMB_REQUIRE_MEDIA_TOOLS=1 DUMB_REQUIRE_VISION_MODEL=1 DUMB_ENGINE_MODELS_DIR=/tmp/dumb-model-root npm test
+node src/cli.mjs
 ```
 
-Before this command, install the model into the configured model root with `node src/vision/install-model.mjs` and prepare the temporary fixture with `node src/vision/prepare-test-assets.mjs`. The suite includes the synthetic ingest/analyze/manual-track/review/render pipeline, server race and validation tests, tracking/framing unit tests, and real MoveNet inference through the HTTP API. The real-model test verifies multiple tracks, 17 normalized landmarks, all three automatic crop ratios, explicit approval, actual local FFmpeg rendering, audio presence, persisted export metadata, and exported MP4 byte-range delivery. It does not skip in CI because the workflow sets both mandatory-test flags and provisions FFmpeg, the model, and the pinned fixture on Ubuntu, macOS, and Windows.
+The default address is `http://127.0.0.1:8788`. The service refuses to bind to a non-loopback address. Set `DUMB_ENGINE_PORT` to change the port, `DUMB_ENGINE_DATA_DIR` to select a data directory (default `~/.dumb/intelligent-clipping`), and `DUMB_ENGINE_MAX_UPLOAD_BYTES` to adjust the upload limit (default 20 GiB). The API allows `http://localhost:5173` and `http://127.0.0.1:5173` by default. Add other exact HTTP(S) origins with the comma-separated `DUMB_ENGINE_ALLOWED_ORIGINS` environment variable; wildcard origins and URL paths are rejected.
 
-The engine’s Node test runner is serialized to limit concurrent CPU and FFmpeg pressure. The project CI also runs Moon tasks, web TypeScript checking, web unit tests, and the production Vite build.
+Start the operator UI in a second terminal with `moon run web:dev`. It uses `http://127.0.0.1:8788` by default. Set `VITE_ENGINE_URL` in the web app environment if the local service uses another port.
+
+## Processing workflow
+
+The JSON API is served under `/api`:
+
+1. `POST /api/projects` with `{ "name": "Wildlife review", "profile": "wildlife" }` creates a durable project. The supported configurable profiles are `wildlife`, `comedy`, `animation`, `action`, `anime`, `boxing`, `biography`, `horror_tv`, `horror_film`, and `football`.
+2. `POST /api/projects/:projectId/sources` streams the raw request body to disk. Set `X-File-Name` to the original filename. The server creates a unique managed filename and obtains actual stream metadata using FFprobe.
+3. `POST /api/sources/:sourceId/analyze` queues a persistent job. Poll `GET /api/jobs/:jobId`; `GET /api/projects/:projectId/jobs` lists saved jobs so the UI can reconnect after navigation or reload. Analysis decodes one scaled grayscale video sample per second, measures frame-to-frame visual difference and sustained scene changes, extracts mono audio and measures one-second RMS energy, then generates non-overlapping explainable candidates using the selected profile’s configurable signal weights.
+4. `POST /api/candidates/:candidateId/track` with a normalized `region` (`x`, `y`, `width`, `height` in the source frame), a `seedTime` at the candidate start, and an `aspect` runs real FFmpeg frame decoding plus grayscale template matching at 2 fps. The result includes bounding boxes and match confidence. This is an operator-selected template tracker, not an automatic object detector, re-identification model, or pose estimator; it can drift on occlusion, large scale changes, rotation, or visually repetitive footage.
+5. `PATCH /api/candidates/:candidateId` stores changed boundaries, review state and internal notes. Changing either boundary clears the previous tracking path and crop plan; track the selected subject again before rendering. The operator must explicitly approve before `POST /api/candidates/:candidateId/render` queues a render. Rendering requires a saved tracked crop plan for the requested ratio.
+6. The render job exposes FFmpeg timestamp-based progress. Before the export is recorded as complete, FFprobe checks dimensions, duration and required audio; FFmpeg fully decodes the output to validate readability. `GET /api/exports` lists validated files and `/api/exports/:exportId/file` supports byte ranges.
+7. `POST /api/sources/:sourceId/master-audio` queues a persistent `AUDIO_MASTER` job (states `AUDIO_QUEUED → ANALYSING_LOUDNESS → MASTERING → AUDIO_VALIDATING → EXPORTED`). Poll `GET /api/jobs/:jobId` for progress; cancel with `POST /api/jobs/:jobId/cancel`. When the job reaches `EXPORTED`, the project record contains an `AUDIO_MASTER` export with `masterUrl` and `distributionUrl` (`GET /api/audio-exports/:exportId/master` serves the WAV master, `/api/audio-exports/:exportId/distribution` the MP3 copy).
+8. `PATCH /api/projects/:projectId/rights` stores rights status and provenance metadata. Rights do not become valid through analysis or rendering; unknown/restricted and fair-use/fair-dealing-review items remain explicit human-review concerns. The engine has no publishing feature.
+
+Example command-line project creation and ingestion:
+
+```sh
+curl -sS -X POST http://127.0.0.1:8788/api/projects \
+  -H 'content-type: application/json' \
+  -d '{"name":"My source review","profile":"biography"}'
+
+curl -sS -X POST 'http://127.0.0.1:8788/api/projects/PROJECT_UUID/sources' \
+  -H 'content-type: video/mp4' -H 'x-file-name: source.mp4' \
+  --data-binary @source.mp4
+```
+
+The project ID and source ID are the UUID values returned in the JSON responses. The source video is available for preview through the returned `mediaUrl`.
+
+## Analysis limits and extension points
+
+The first verified runtime deliberately does not claim semantic understanding. It identifies measurable frame differences, persistent scene transitions, audio energy, profile-weighted candidate scores, and an operator-marked visual template. It does **not** classify speech, laughter, applause, speakers, animals, action events, ball possession, character identity or virality. No computer-vision, speech or externally hosted model weights are installed or implicitly downloaded. Adapter interfaces can be added later after verifying model licenses, distribution terms, package size and CPU requirements.
+
+The profile weights are configuration in `src/core.mjs`; they change how measurable signals are scored, not which events the engine claims to recognize. The crop planner generates fixed-size aspect-correct crops and smooths timestamped tracked positions with movement limits and confidence/resolution warnings. Current tracking provides one selected grayscale patch, not full-body pose-aware identity continuity or multi-subject group composition. Export is technically distinct from rights/publication permission.
+
+## Tests
+
+```sh
+cd apps/engine
+node --test
+```
+
+The unit tests cover profile weights, metadata constraints, boundary/scoring logic, state transitions (including the audio mastering states), crop geometry, confidence warnings and actual template matching. The FFmpeg integration test generates synthetic moving-subject footage with a sine audio track, then exercises project creation, streaming ingestion, FFprobe, visual/audio analysis, candidate creation, tracking, three crop aspects, review, three real renders, output decoding/metadata validation, byte-range downloads and persistence after store reload. Its actual output dimensions are checked for all three ratios. The audio suite (`test/audio.test.mjs`) covers stream detection, loudness measurement, synthetic mastering, WAV/MP3 rendering, output integrity, duration preservation, invalid input, cancellation, failed jobs and restart recovery against real FFmpeg runs.
 
 ## Current limitations
 
-- Model inference is CPU-only and can be slow on ordinary machines. The implementation samples frames rather than inferring every source frame, so motion between samples is not observed.
-- MoveNet is a human pose model; animal, animation, ball, and other object tracking are not implemented.
-- The tracker provides short-term spatial association, not durable person identity or re-identification. Crossings and long occlusions can be uncertain.
-- Full-body framing uses detected pose envelopes only when enough body landmarks are confident; otherwise it uses the person bounding box and reports reduced coverage.
-- Only full-body follow and performer follow are automatic modes. Group composition, two-subject composition, speaker focus, fixed composition, and automatic mode selection are not implemented.
-- The local JSON store has no authentication, encryption at rest, multi-user locking, or shared-project synchronization. Use it on a trusted computer and back up its data directory.
-- VFR boundary accuracy depends on FFmpeg timestamps. Proxy generation, multi-clip render queues, and automatic job resumption after a restart remain future work. Cancellation may leave partial files for cleanup.
-- Export is a technical operation, not permission to publish. Unknown, restricted, fair-use-review, and fair-dealing-review sources remain human-review concerns.
+- Project persistence is a local JSON store without user accounts, encryption-at-rest, multi-user locking or shared-project synchronization. Run only on a trusted local machine and back up the data directory.
+- The allowed-origin list, loopback binding and unique managed paths reduce local exposure but are not a substitute for an authenticated multi-user service.
+- The React project home and Clip Studio are connected to this API for local project creation, streaming upload, analysis, target marking, boundary edits, review, rights status and validated export download. Start the engine separately from the web app.
+- Heavy work runs as local child processes. Cancellation is available by job ID. A failed, cancelled or restart-interrupted render or mastering attempt records its output directory on the job (`attemptPath`, never exposed through the API); when no export record was persisted for that attempt, the partial output directory is deleted — in-process on failure/cancellation and again during restart recovery. Completed exports are never deleted, and cleanup failures never mask the original processing error. Processing is not automatically resumed after a restart.
+- Variable frame-rate media is probed and flagged; exact boundary behavior depends on FFmpeg’s decoder/timestamps. Proxy time mapping and alternate-output batch queueing are future work.
+- Audio mastering is post-production only: a fixed podcast preset (no de-essing, noise reduction or multiband dynamics), one active job per source, no live capture (see `docs/AUDIO_MASTERING.md`).
