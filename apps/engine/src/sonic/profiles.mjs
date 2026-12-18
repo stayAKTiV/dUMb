@@ -133,7 +133,7 @@ export function validateSonicConfig(input = {}) {
 // the estimated noise floor. Conservative keeps more room tone; strong removes more.
 export const NOISE_PRESETS = Object.freeze({
   off: null,
-  conservative: { nr: 6, nf: -55, tn: 0 },
-  standard: { nr: 12, nf: -50, tn: 0 },
-  strong: { nr: 20, nf: -45, tn: 0 },
+  conservative: { nr: 6, nf: -60, tn: 0 },
+  standard: { nr: 12, nf: -60, tn: 0 },
+  strong: { nr: 20, nf: -55, tn: 0 },
 });
