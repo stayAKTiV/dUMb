@@ -93,6 +93,10 @@ export type Source = {
   importedAt: string
   description: string
   rightsStatus: RightsStatus
+  sourceProvider?: string
+  sourceUrl?: string
+  primaryArtistSubjectId?: string | null
+  primaryArtistIdentityConfidence?: number | null
   analysis: null | { status: string; signals: Array<{ time: number; motion: number; audio: number; sceneChange: boolean }>; scenes: number[]; warnings: string[]; sampledFrames: number; audioSamples: number }
   candidates: Candidate[]
   vision?: VisionData | null
@@ -103,7 +107,6 @@ export type Source = {
 export type ExportAsset = {
   id: string
   fileName: string
-  kind?: undefined
   status: string
   aspect: string
   width: number
@@ -111,45 +114,11 @@ export type ExportAsset = {
   duration: number
   sizeBytes: number
   hasAudio: boolean
+  quality?: string
+  primaryCharacterIdentity?: string | null
   validatedAt: string
   rightsStatus: RightsStatus
   fileUrl: string
-}
-
-export type AudioLoudnessPoint = { integratedLufs: number; truePeakDbtp: number; lra: number }
-
-export type AudioMasterExport = {
-  id: string
-  jobId: string
-  sourceId: string
-  projectId: string
-  kind: 'AUDIO_MASTER'
-  fileName: string
-  distributionFileName: string
-  status: string
-  profile: string
-  targetLufs: number
-  truePeakCeiling: number
-  loudnessRange: number
-  duration: number
-  sizeBytes: number
-  distributionSizeBytes: number
-  channels: number | null
-  sampleRate: number
-  bitDepth: number
-  loudness: { input: AudioLoudnessPoint; master: AudioLoudnessPoint; distribution: AudioLoudnessPoint }
-  validatedAt: string
-  createdAt: string
-  rightsStatus: RightsStatus
-  masterUrl: string
-  distributionUrl: string
-  fileUrl: string
-}
-
-export type ProjectExport = ExportAsset | AudioMasterExport
-
-export function isAudioExport(asset: ProjectExport): asset is AudioMasterExport {
-  return asset.kind === 'AUDIO_MASTER'
 }
 
 export type Project = {
@@ -171,7 +140,10 @@ export type Project = {
     supportingEvidence: string
   }
   sources: Source[]
-  exports: ProjectExport[]
+  exports: ExportAsset[]
+  uploadSessions?: UploadSession[]
+  archives?: ArchiveRecord[]
+  clipDuration?: number
 }
 
 export type ProcessingJob = {
@@ -231,7 +203,106 @@ export const PROFILE_OPTIONS = [
   ['wildlife', 'Wildlife documentary'], ['comedy', 'Sitcom & comedy'], ['animation', 'Cartoons & animation'],
   ['action', 'Action & blockbusters'], ['anime', 'Anime'], ['boxing', 'Boxing & combat sports'],
   ['biography', 'Biography & docuseries'], ['horror_tv', 'Horror television'], ['horror_film', 'Horror films'], ['football', 'Football & sports'],
+  ['music_video', 'Music videos (artist-focused clips)'],
 ] as const
+
+export const MUSIC_VIDEO_DURATIONS = [15, 30, 45, 60] as const
+export const EXPORT_QUALITY_OPTIONS = [['high', 'High (CRF 18)'], ['balanced', 'Balanced (CRF 20)'], ['compact', 'Compact (CRF 23)']] as const
+
+export type RemoteSourceRecord = {
+  provider: string
+  sourceId: string
+  sourceUrl: string
+  originalFilename: string
+  duration: number | null
+  dimensions: { width: number; height: number } | null
+  sizeBytes: number | null
+  availableQuality: Array<{ label: string; width: number | null; height: number | null }> | null
+  authorizationStatus: 'AUTHORIZED' | 'AUTHORIZATION_REQUIRED' | 'UPLOAD_FALLBACK_REQUIRED' | 'DENIED'
+  provenance: Record<string, unknown>
+  processingStatus: string
+  warnings: string[]
+}
+
+export type UploadSession = {
+  id: string
+  projectId: string
+  originalFilename: string
+  sizeBytes: number
+  offset?: number
+  complete?: boolean
+  uploadUrl: string
+}
+
+export type ArchiveRecord = {
+  id: string
+  fileName: string
+  clipCount: number
+  entryCount: number
+  sizeBytes: number
+  verified: boolean
+  createdAt: string
+  fileUrl: string
+}
+
+export type MusicVideoCandidate = Candidate & {
+  primaryCharacterIdentity?: string
+  characterTrackingConfidence?: number | null
+  clipQualityScore?: number
+  sceneDescription?: string
+  reasonForSelection?: string
+  cropConfidence?: number
+  suggestedAspectRatios?: string[]
+  warnings?: string[]
+}
+
+// Chunked, resumable upload: opens a session, appends fixed-size chunks with an
+// explicit offset, and resumes from the server-reported offset after failures.
+// The file is never loaded into memory as a whole.
+export async function chunkedUpload(
+  projectId: string,
+  file: File,
+  { chunkSize = 8 * 1024 * 1024, onProgress, signal }: {
+    chunkSize?: number
+    onProgress?: (sentBytes: number, totalBytes: number) => void
+    signal?: AbortSignal
+  } = {},
+): Promise<Source> {
+  const session = await engineRequest<{ session: UploadSession }>(`/api/projects/${projectId}/upload-sessions`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: file.name, sizeBytes: file.size }), signal,
+  }).then((result) => result.session)
+
+  let offset = session.offset ?? 0
+  while (offset < file.size) {
+    const chunk = file.slice(offset, Math.min(file.size, offset + chunkSize))
+    let response: Response
+    try {
+      response = await fetch(`${ENGINE_URL}/api/upload-sessions/${session.id}`, {
+        method: 'PATCH', headers: { 'content-type': 'application/octet-stream', 'x-upload-offset': String(offset) }, body: chunk, signal, cache: 'no-store',
+      })
+    } catch (error) {
+      if (signal?.aborted) throw error
+      const resumed = await engineRequest<{ session: UploadSession }>(`/api/upload-sessions/${session.id}`, { signal })
+      offset = resumed.session.offset ?? offset
+      continue
+    }
+    if (response.status === 409) {
+      const expected = await response.json().then((payload: { expectedOffset?: number }) => payload.expectedOffset ?? 0)
+      offset = expected
+      continue
+    }
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null) as { error?: string } | null
+      throw new EngineRequestError(payload?.error || `Chunk upload failed (${response.status})`, response.status)
+    }
+    const result = await response.json() as { session: UploadSession }
+    offset = result.session.offset ?? offset
+    onProgress?.(offset, file.size)
+  }
+  const completed = await engineRequest<{ source: Source }>(`/api/upload-sessions/${session.id}/complete`, { method: 'POST', signal })
+  return completed.source
+}
 
 export const RIGHTS_OPTIONS: Array<[RightsStatus, string]> = [
   ['UNKNOWN', 'Unknown — hold for rights review'], ['ORIGINAL', 'Original'], ['LICENSED', 'Licensed'],

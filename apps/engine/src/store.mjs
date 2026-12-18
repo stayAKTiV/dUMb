@@ -56,11 +56,12 @@ export class JsonStore {
     return project ? structuredClone(project) : null;
   }
 
-  async createProject({ name, profile = 'biography' }) {
+  async createProject({ name, profile = 'biography', clipDuration = 30 }) {
     if (!PROFILES[profile]) throw new Error(`Unknown analysis profile: ${profile}`);
+    if (!Number.isInteger(clipDuration) || clipDuration < 5 || clipDuration > 120) throw new Error('Clip duration must be an integer between 5 and 120 seconds');
     const project = {
-      id: createId(), name, profile, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-      sources: [], exports: [], rights: {
+      id: createId(), name, profile, clipDuration, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      sources: [], exports: [], uploadSessions: [], archives: [], rights: {
         sourceTitle: '', sourceUrl: '', rightsHolder: '', licence: '', territory: '', acquiredAt: null,
         operator: '', usageNotes: '', supportingEvidence: '', status: 'UNKNOWN',
       },
@@ -145,5 +146,7 @@ export function publicProject(project) {
       fileUrl: `/api/exports/${asset.id}/file`,
       ...(asset.kind === 'AUDIO_MASTER' ? { masterUrl: `/api/audio-exports/${asset.id}/master`, distributionUrl: `/api/audio-exports/${asset.id}/distribution` } : {}),
     })),
+    uploadSessions: (project.uploadSessions ?? []).map(({ filePath, ...session }) => ({ ...session, hasPartialFile: Boolean(filePath) })),
+    archives: (project.archives ?? []).map(({ filePath, ...archive }) => ({ ...archive, fileUrl: `/api/archives/${archive.id}/file` })),
   };
 }

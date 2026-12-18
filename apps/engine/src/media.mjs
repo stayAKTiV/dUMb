@@ -151,10 +151,28 @@ async function* readFrames(command, args, width, height, { timeoutMs = 10 * 60_0
 }
 
 export async function generatePoster(sourcePath, posterPath) {
-  await mkdir(dirname(posterPath), { recursive: true });
-  await runProcess('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-ss', '0', '-i', resolve(sourcePath), '-frames:v', '1', '-vf', 'scale=640:-2:force_original_aspect_ratio=decrease', '-q:v', '4', resolve(posterPath)], { timeoutMs: 60_000 });
-  const info = await stat(posterPath);
-  if (info.size < 100) throw new Error('Poster generation produced an invalid image');
+  await generateClipPreview(sourcePath, 0, posterPath);
+}
+
+// One representative still frame used as the preview image of a rendered clip.
+export async function generateClipPreview(sourcePath, atTime, previewPath) {
+  await mkdir(dirname(previewPath), { recursive: true });
+  await runProcess('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(Math.max(0, Number(atTime) || 0)), '-i', resolve(sourcePath), '-frames:v', '1', '-vf', 'scale=640:-2:force_original_aspect_ratio=decrease', '-q:v', '4', resolve(previewPath)], { timeoutMs: 60_000 });
+  const info = await stat(previewPath);
+  if (info.size < 100) throw new Error('Preview generation produced an invalid image');
+}
+
+export const EXPORT_QUALITY_PRESETS = Object.freeze({
+  high: { label: 'High', crf: 18, preset: 'slow' },
+  balanced: { label: 'Balanced', crf: 20, preset: 'medium' },
+  compact: { label: 'Compact', crf: 23, preset: 'medium' },
+});
+
+export function resolveExportQuality(quality) {
+  const key = quality ?? 'balanced';
+  const preset = EXPORT_QUALITY_PRESETS[key];
+  if (!preset) throw new Error(`Unsupported export quality: ${key}. Choose one of ${Object.keys(EXPORT_QUALITY_PRESETS).join(', ')}`);
+  return { key, ...preset };
 }
 
 async function sampleVisualSignals(filePath, duration, signal) {
@@ -292,19 +310,20 @@ function expressionFor(keyframes, property, start) {
   return expression;
 }
 
-export async function renderClip({ sourcePath, destinationPath, candidate, cropPlan, aspect, hasAudio, signal, onProgress = () => {} }) {
+export async function renderClip({ sourcePath, destinationPath, candidate, cropPlan, aspect, hasAudio, quality = 'balanced', signal, onProgress = () => {} }) {
   const out = resolve(destinationPath);
   await mkdir(dirname(out), { recursive: true });
   const outputSize = { '9:16': '1080:1920', '1:1': '1080:1080', '16:9': '1920:1080' }[aspect];
   if (!outputSize) throw new Error(`Unsupported output ratio ${aspect}`);
   if (!cropPlan?.keyframes?.length) throw new Error('A reviewed crop plan is required before rendering');
+  const qualityPreset = resolveExportQuality(quality);
   const x = expressionFor(cropPlan.keyframes, 'x', candidate.start);
   const y = expressionFor(cropPlan.keyframes, 'y', candidate.start);
   const filter = `crop=${cropPlan.cropWidth}:${cropPlan.cropHeight}:x=${x}:y=${y},scale=${outputSize}:flags=lanczos,setsar=1`;
   const args = [
     '-hide_banner', '-loglevel', 'error', '-y', '-ss', String(candidate.start), '-i', resolve(sourcePath), '-t', String(candidate.end - candidate.start),
     '-map', '0:v:0', ...(hasAudio ? ['-map', '0:a:0?'] : []), '-vf', filter,
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p',
+    '-c:v', 'libx264', '-preset', qualityPreset.preset, '-crf', String(qualityPreset.crf), '-pix_fmt', 'yuv420p',
     ...(hasAudio ? ['-c:a', 'aac', '-b:a', '160k'] : ['-an']), '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', out,
   ];
   onProgress({ stage: 'RENDERING', progress: 5, message: 'Rendering the reviewed clip with the selected crop path.' });
