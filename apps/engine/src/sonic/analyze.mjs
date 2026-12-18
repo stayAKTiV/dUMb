@@ -306,16 +306,16 @@ export function classifyRecording({ channels, loudnessRange, crestFactor, bandEn
 
   const scores = [];
 
-  // Podcast / spoken word: mono or narrow LRA, long duration, mid-focused
-  if (channels === 1 || (loudnessRange ?? 0) <= 10) {
-    if ((duration ?? 0) > 600 || (mid ?? -60) > (low ?? -60) + 3) {
-      scores.push({ domain: 'podcast', score: 0.8, reason: 'mono/narrow LRA, mid-focused, long-form' });
-    }
+  // Podcast / spoken word: mono or narrow LRA — highest priority for voice content
+  if (channels === 1 && (loudnessRange ?? 0) <= 12) {
+    scores.push({ domain: 'podcast', score: 0.85, reason: 'mono with narrow loudness range' });
+  } else if ((loudnessRange ?? 0) <= 10 && (duration ?? 0) > 600) {
+    scores.push({ domain: 'podcast', score: 0.8, reason: 'narrow LRA, long-form' });
   }
 
-  // Voiceover: mono, controlled dynamics
-  if (channels === 1 && (loudnessRange ?? 0) <= 8) {
-    scores.push({ domain: 'voice', score: 0.75, reason: 'mono with controlled dynamics' });
+  // Voiceover: mono, very controlled dynamics — secondary to podcast
+  if (channels === 1 && (loudnessRange ?? 0) <= 6) {
+    scores.push({ domain: 'voice', score: 0.7, reason: 'mono with very controlled dynamics' });
   }
 
   // Amapiano: strong sub-bass, punchy transients
