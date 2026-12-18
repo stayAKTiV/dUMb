@@ -18,6 +18,10 @@ on:
 jobs:
   ci:
     runs-on: ${{ matrix.os }}
+    env:
+      DUMB_REQUIRE_MEDIA_TOOLS: '1'
+      DUMB_REQUIRE_VISION_MODEL: '1'
+      DUMB_ENGINE_MODELS_DIR: ${{ github.workspace }}/../dumb-model-root
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
@@ -58,7 +62,16 @@ jobs:
             libegl1-mesa-dev \
             libgl1-mesa-dev \
             libvulkan-dev \
-            libasound2-dev
+            libasound2-dev \
+            ffmpeg
+
+      - name: Install FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --yes --no-progress
 
       - name: Setup toolchain
         uses: moonrepo/setup-toolchain@v0
@@ -66,5 +79,34 @@ jobs:
           auto-install: true
           auto-setup: true
 
+      - name: Verify FFmpeg and FFprobe
+        shell: bash
+        run: |
+          set -euo pipefail
+          ffmpeg -hide_banner -version
+          ffprobe -hide_banner -version
+          ffmpeg -hide_banner -encoders 2>&1 | grep -q 'libx264'
+          ffmpeg -hide_banner -encoders 2>&1 | grep -Eq '(^|[[:space:]])aac([[:space:]]|$)'
+
+      - name: Install locked engine dependencies
+        run: npm ci
+        working-directory: apps/engine
+
+      - name: Download and verify local model and test footage
+        run: |
+          node apps/engine/src/vision/install-model.mjs
+          node apps/engine/src/vision/prepare-test-assets.mjs
+
+      - name: Run engine suite with required media and model prerequisites
+        run: npm test
+        working-directory: apps/engine
+
       - name: Run CI
         run: moon ci
+
+      - name: Typecheck, test, and build the web application
+        working-directory: apps/web
+        run: |
+          bun run typecheck
+          bun run test
+          bun run build

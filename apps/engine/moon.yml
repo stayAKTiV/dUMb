@@ -1,0 +1,18 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+language: 'javascript'
+layer: 'application'
+
+tasks:
+  dev:
+    command: 'node src/cli.mjs'
+    options:
+      runInCI: false
+
+  test:
+    command: 'node --test'
+    inputs:
+      - 'src/**/*'
+      - 'test/**/*'
+      - 'package.json'
+      - 'moon.yml'
