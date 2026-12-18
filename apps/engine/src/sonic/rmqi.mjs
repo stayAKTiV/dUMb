@@ -184,12 +184,12 @@ export function computeRMQI(analysis) {
   // 8. VOCAL QUALITY — presence and intelligibility (relevant for music with vocals and spoken word)
   const vocalScore = Math.min(
     scoreInRange(presence - mid, -6, 6, -3, 3).score,
-    scoreThreshold(lowMid - mid, 4, 'below').score,
+    scoreThreshold(lowMidEnergy - mid, 4, 'below').score,
   );
   categories.vocalQuality = {
     score: vocalScore,
     weight: CATEGORY_WEIGHTS.vocalQuality,
-    measurements: { presenceVsMid: presence - mid, lowMidVsMid: lowMid - mid },
+    measurements: { presenceVsMid: presence - mid, lowMidVsMid: lowMidEnergy - mid },
     confidence: 0.75,
   };
 
