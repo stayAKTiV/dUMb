@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import {
-  engineFileUrl, engineRequest, formatBytes, formatDuration,
+  engineFileUrl, engineRequest, formatBytes, formatDuration, isAudioExport,
   chunkedUpload, EXPORT_QUALITY_OPTIONS, MUSIC_VIDEO_DURATIONS,
-  type ArchiveRecord, type Candidate, type MusicVideoCandidate, type ProcessingJob, type Project, type RemoteSourceRecord,
+  type ArchiveRecord, type Candidate, type ExportAsset, type MusicVideoCandidate, type ProcessingJob, type Project, type RemoteSourceRecord,
 } from '../lib/dumb-engine'
 import '../styles/dumb.css'
 
@@ -49,7 +49,7 @@ function MusicVideoStudio() {
     [candidates, selectedCandidateIds],
   )
   const approvedCandidates = candidates.filter((item) => item.reviewStatus === 'APPROVED')
-  const validatedExports = (project?.exports ?? []).filter((asset) => asset.status === 'EXPORTED')
+  const validatedExports = (project?.exports ?? []).filter((asset): asset is ExportAsset => !isAudioExport(asset) && asset.status === 'EXPORTED')
   const busy = Boolean(job && ACTIVE_JOB_STATES.includes(job.status))
 
   const refresh = useCallback(async () => {
@@ -418,7 +418,7 @@ function MusicVideoStudio() {
                     </div>
                   )}
                   <div className="review-actions"><button className="button-primary" onClick={() => void startBatchRender()} disabled={busy || !approvedCandidates.some((candidate) => candidate.cropPlan)}>BATCH RENDER {approvedCandidates.filter((candidate) => candidate.cropPlan).length} CLIP(S) <span>↗</span></button></div>
-                  {(project?.exports ?? []).length > 0 && <div className="export-list">{project!.exports.slice().reverse().map((asset) => <div className="export-row" key={asset.id}><span className={asset.status === 'EXPORTED' ? 'export-check' : 'pulse-dot'} /><div className="export-name"><strong>{asset.fileName}</strong><span>{asset.aspect} · {asset.width}×{asset.height} · {formatDuration(asset.duration)}{asset.quality ? ` · ${asset.quality}` : ''}</span></div>{asset.status === 'EXPORTED' && <a className="download-link" href={engineFileUrl(asset.fileUrl)} download>DOWNLOAD</a>}</div>)}</div>}
+                  {(project?.exports ?? []).length > 0 && <div className="export-list">{project!.exports.filter((asset): asset is ExportAsset => !isAudioExport(asset)).slice().reverse().map((asset) => <div className="export-row" key={asset.id}><span className={asset.status === 'EXPORTED' ? 'export-check' : 'pulse-dot'} /><div className="export-name"><strong>{asset.fileName}</strong><span>{asset.aspect} · {asset.width}×{asset.height} · {formatDuration(asset.duration)}{asset.quality ? ` · ${asset.quality}` : ''}</span></div>{asset.status === 'EXPORTED' && <a className="download-link" href={engineFileUrl(asset.fileUrl)} download>DOWNLOAD</a>}</div>)}</div>}
                 </div>
               )}
 
@@ -428,7 +428,7 @@ function MusicVideoStudio() {
                   {validatedExports.length === 0 ? <div className="candidates-empty">No validated exports yet. Render clips in the previous step; only files that passed FFprobe and full-decode validation appear here.</div> : (
                     <>
                       <div className="analysis-metrics"><div><strong>{validatedExports.length}</strong><span>validated clips</span></div><div><strong>{formatBytes(validatedExports.reduce((sum, asset) => sum + asset.sizeBytes, 0))}</strong><span>total export size</span></div><div><strong>{new Set(validatedExports.map((asset) => asset.aspect)).size}</strong><span>aspect ratios</span></div></div>
-                      <div className="export-list">{project.exports.filter((asset) => asset.status === 'EXPORTED').map((asset) => <div className="export-row" key={asset.id}><span className="export-check">✓</span><div className="export-name"><strong>{asset.fileName}</strong><span>{asset.aspect} · {asset.width}×{asset.height} · {formatDuration(asset.duration)}</span></div><a className="download-link" href={engineFileUrl(asset.fileUrl)} download>DOWNLOAD</a></div>)}</div>
+                      <div className="export-list">{project.exports.filter((asset): asset is ExportAsset => !isAudioExport(asset) && asset.status === 'EXPORTED').map((asset) => <div className="export-row" key={asset.id}><span className="export-check">✓</span><div className="export-name"><strong>{asset.fileName}</strong><span>{asset.aspect} · {asset.width}×{asset.height} · {formatDuration(asset.duration)}</span></div><a className="download-link" href={engineFileUrl(asset.fileUrl)} download>DOWNLOAD</a></div>)}</div>
                       <div className="review-actions">
                         <button className="button-primary" onClick={() => void packageArchive()} disabled={busy || validatedExports.length === 0}>PACKAGE ZIP ARCHIVE <span>↗</span></button>
                         {archive && <a className="download-link" href={engineFileUrl(archive.fileUrl)} download>DOWNLOAD {archive.fileName} · {formatBytes(archive.sizeBytes)}</a>}

@@ -154,7 +154,7 @@ export type AudioMasterExport = {
 export type ProjectExport = ExportAsset | AudioMasterExport
 
 export function isAudioExport(asset: ProjectExport): asset is AudioMasterExport {
-  return asset.kind === 'AUDIO_MASTER'
+  return 'masterUrl' in asset
 }
 
 export type Project = {
