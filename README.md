@@ -61,6 +61,23 @@ moon run api:dev       # localhost:8787
 moon run desktop:dev   # see apps/desktop/README.md
 ```
 
+### Local clipping MVP
+
+The `/editor` route includes a local clipping preview. Start its loopback-only render sidecar in a separate terminal, then start the web app:
+
+```sh
+python3 -m venv .venv-clipping
+. .venv-clipping/bin/activate
+python -m pip install -r services/clipping/requirements.txt
+python -m uvicorn services.clipping.app:app --host 127.0.0.1 --port 8791
+```
+
+```sh
+moon run web:dev
+```
+
+The Vite development proxy sends `/api/clipping` requests to the sidecar. This preview is not the Cloudflare production API and is not production-ready; see [`services/clipping/README.md`](services/clipping/README.md) for limits and framing caveats.
+
 ## Contributing
 
 We're not set up to take outside contributions yet while the architecture is being designed. If you want to follow along, ask questions, or just hang out, [join the Discord](https://discord.gg/zmR9N35cjK) or [open an issue](https://github.com/opencut-app/opencut/issues).

@@ -1,12 +1,4 @@
 import { createFileRoute } from '@tanstack/react-router'
+import ClippingStudio from '../features/dom-clipping/ClippingStudio'
 
-export const Route = createFileRoute('/editor')({ component: Editor })
-
-function Editor() {
-  return (
-    <main>
-      <h1>Editor</h1>
-      <p>Coming soon.</p>
-    </main>
-  )
-}
+export const Route = createFileRoute('/editor')({ component: ClippingStudio })

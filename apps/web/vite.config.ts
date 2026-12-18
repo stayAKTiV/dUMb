@@ -9,6 +9,15 @@ import { cloudflare } from '@cloudflare/vite-plugin'
 
 const config = defineConfig({
   resolve: { tsconfigPaths: true },
+  server: {
+    allowedHosts: process.env.OPENCUT_VITE_ALLOWED_HOSTS?.split(',').filter(Boolean) ?? [],
+    proxy: {
+      '/api/clipping': {
+        target: 'http://127.0.0.1:8791',
+        changeOrigin: true,
+      },
+    },
+  },
   plugins: [
     devtools(),
     cloudflare({ viteEnvironment: { name: 'ssr' } }),
