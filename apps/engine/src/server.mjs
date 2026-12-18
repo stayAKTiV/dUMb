@@ -11,6 +11,7 @@ import { detectPeopleInSource, trackPerformerInWindow } from './vision/pipeline.
 import { validateVisionTrack } from './vision/contract.mjs';
 import { AUDIO_MASTERING_PROFILES, detectAudioStreams, masterPodcastAudio, validateMasteringConfig } from './audio.mjs';
 import { JsonStore, publicProject } from './store.mjs';
+import { createSonicRoutes } from './sonic/routes.mjs';
 
 const RIGHTS = new Set(['ORIGINAL', 'LICENSED', 'AUTHORIZED', 'PUBLIC_DOMAIN', 'CREATIVE_COMMONS', 'FAIR_USE_REVIEW', 'FAIR_DEALING_REVIEW', 'UNKNOWN', 'RESTRICTED']);
 const HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
@@ -471,6 +472,11 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
     } finally { active.delete(job.id); }
   }
 
+  const handleSonicRoute = createSonicRoutes({
+    store, active, json, readJson, fail, ensureUUID, sanitizeFilename,
+    createPublicJob, setProgress, discardAttempt, sourcePaths, maxUploadBytes,
+  });
+
   async function route(request, response) {
     const origin = request.headers.origin;
     if (origin && !allowedOrigins.has(origin)) return json(response, 403, { error: 'This local engine accepts requests only from an approved local dUMb UI origin.' });
@@ -710,6 +716,8 @@ export async function createEngineServer({ dataDir = process.env.DUMB_ENGINE_DAT
       }
       fail('Export not found', 404);
     }
+
+    if (await handleSonicRoute(request, response, { method, url, parts, headers })) return;
 
     json(response, 404, { error: 'Route not found' }, headers);
   }
