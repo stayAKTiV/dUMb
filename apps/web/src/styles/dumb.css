@@ -1,3 +1,4 @@
+/* Existing dUMb application styles */
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap');
 
 :root {
@@ -448,3 +449,44 @@ h1, h2, h3, p { margin-top: 0; }
 .mv-candidate-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 12px 10px 44px; }
 .mv-pill { font: 8px var(--d-mono); letter-spacing: 0.08em; color: #a7b2a6; border: 1px solid #384339; border-radius: 99px; padding: 3px 8px; }
 .mv-reason { display: block; color: var(--d-muted); font-size: 9px; margin-top: 2px; }
+
+
+/* dUMb Studio — grounded production workspace */
+.studio-shell { background: #101110; }
+.studio-eye-mark { display: block; width: 27px; height: 22px; }
+.studio-rail-label { color: #7d837e; font: 9px var(--d-mono); letter-spacing: .16em; writing-mode: vertical-rl; }
+.studio-content { max-width: 1480px; margin: 0 auto; padding: 34px 40px 22px; }
+.studio-welcome { display: grid; grid-template-columns: minmax(260px, .8fr) minmax(420px, 1.2fr); gap: 28px; align-items: stretch; margin-bottom: 38px; }
+.studio-welcome-copy { display: flex; flex-direction: column; justify-content: center; padding: 22px 0; }
+.studio-welcome h1 { margin: 0; color: #f0eee9; font-size: clamp(32px, 4vw, 48px); line-height: 1.04; letter-spacing: -1.8px; font-weight: 600; }
+.studio-welcome .lede { max-width: 420px; font-size: 14px; }
+.studio-location { display: flex; align-items: center; gap: 9px; margin-top: 24px; color: #9d9b91; font: 9px var(--d-mono); letter-spacing: .1em; }
+.studio-location span, .studio-room-indicator { width: 7px; height: 7px; border-radius: 50%; background: #c7b99c; display: inline-block; }
+.studio-room-photo { min-height: 270px; position: relative; overflow: hidden; border: 1px solid #494237; border-radius: 5px; background: linear-gradient(0deg, rgba(10,10,9,.86), transparent 60%), linear-gradient(110deg, rgba(15,16,14,.25), rgba(16,14,11,.08)), url('/studio-reference.jpg') center/cover, #332c23; }
+.studio-photo-caption { position: absolute; bottom: 19px; left: 21px; display: flex; flex-direction: column; gap: 6px; }
+.studio-photo-caption span { color: #d4c9b6; font: 9px var(--d-mono); letter-spacing: .13em; }
+.studio-photo-caption strong { color: #fff; font-size: 18px; font-weight: 500; }
+.studio-section-heading { display: flex; align-items: end; justify-content: space-between; gap: 18px; margin-bottom: 15px; }
+.studio-section-heading h2, .studio-note-panel h2 { margin: 0; color: #efede7; font-size: 22px; letter-spacing: -.6px; font-weight: 550; }
+.studio-count { color: #8c8b83; font: 9px var(--d-mono); letter-spacing: .1em; }
+.studio-room-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; }
+.studio-room-card { min-height: 250px; display: flex; flex-direction: column; align-items: flex-start; padding: 17px; background: #191a18; border: 1px solid #393a34; border-radius: 5px; }
+.studio-room-card-top { width: 100%; display: flex; justify-content: space-between; align-items: center; }
+.studio-room-number { color: #9d9b91; font: 9px var(--d-mono); letter-spacing: .1em; }
+.studio-room-indicator { background: #b9a989; }
+.studio-room-icon { width: 40px; height: 40px; display: grid; place-items: center; margin: 22px 0 15px; border: 1px solid #625b4d; border-radius: 50%; color: #e0d2b9; font-size: 21px; }
+.studio-room-card h3 { margin: 0 0 7px; color: #f1eee7; font-size: 16px; font-weight: 550; }
+.studio-room-card p { min-height: 34px; margin: 0 0 14px; color: #a7a59b; font-size: 11px; line-height: 1.55; }
+.studio-room-state { color: #c0b18f; font: 8px var(--d-mono); letter-spacing: .08em; }
+.studio-room-action { width: 100%; display: flex; justify-content: space-between; align-items: center; margin-top: auto; padding-top: 15px; color: #f0eee8; text-decoration: none; font: 9px var(--d-mono); letter-spacing: .08em; }
+.studio-room-action:hover { color: #d7c6a5; }
+.studio-bottom-grid { display: grid; grid-template-columns: 1.2fr .8fr; gap: 13px; margin-top: 18px; }
+.studio-note-panel { min-height: 125px; padding: 20px; border: 1px solid #393a34; border-radius: 5px; background: #171816; }
+.studio-note-panel h2 { font-size: 18px; margin-bottom: 9px; }
+.studio-note-panel > p:last-child, .studio-identity-panel p:last-child { max-width: 660px; margin: 0; color: #aaa89f; font-size: 11px; line-height: 1.65; }
+.studio-identity-panel { display: flex; gap: 17px; align-items: center; }
+.studio-identity-panel .studio-eye-mark { flex: 0 0 50px; width: 50px; height: 34px; }
+.studio-footer { display: flex; justify-content: space-between; margin-top: 22px; color: #89877f; font: 8px var(--d-mono); letter-spacing: .12em; }
+.studio-footer span { color: #aaa18e; }
+@media (max-width: 1050px) { .studio-room-grid { grid-template-columns: repeat(2, minmax(0,1fr)); } .studio-welcome { grid-template-columns: 1fr; } .studio-welcome-copy { padding: 0; } .studio-room-photo { min-height: 230px; } }
+@media (max-width: 650px) { .studio-content { padding: 24px 16px 20px; } .studio-room-grid, .studio-bottom-grid { grid-template-columns: 1fr; } .studio-room-card { min-height: 220px; } .studio-welcome { gap: 18px; margin-bottom: 28px; } .studio-room-photo { min-height: 190px; } .studio-section-heading { align-items: flex-start; flex-direction: column; gap: 7px; } .studio-footer { gap: 10px; flex-direction: column; } .topbar { padding: 0 14px; } .topbar-product { font-size: 8px; } }
