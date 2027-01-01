@@ -78,7 +78,7 @@ function Home() {
 
       <section className="workspace-shell">
         <header className="topbar">
-          <div className="topbar-brand"><span className="wordmark">dUMb</span><span className="brand-divider" /> <span className="topbar-product">INTELLIGENT CLIPPING ENGINE</span></div>
+          <div className="topbar-brand"><Link to="/studio" className="wordmark">dUMb STUDIO</Link><span className="brand-divider" /> <span className="topbar-product">INTELLIGENT CLIPPING ENGINE</span></div>
           <div className="topbar-meta"><span className={`connection-pill ${online ? 'online' : 'offline'}`}><i />{online ? 'LOCAL ENGINE CONNECTED' : 'ENGINE OFFLINE'}</span><span className="topbar-date">MEDIA WORKSPACE</span></div>
         </header>
 
