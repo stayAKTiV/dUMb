@@ -462,7 +462,7 @@ h1, h2, h3, p { margin-top: 0; }
 .studio-welcome .lede { max-width: 420px; font-size: 14px; }
 .studio-location { display: flex; align-items: center; gap: 9px; margin-top: 24px; color: #9d9b91; font: 9px var(--d-mono); letter-spacing: .1em; }
 .studio-location span, .studio-room-indicator { width: 7px; height: 7px; border-radius: 50%; background: #c7b99c; display: inline-block; }
-.studio-room-photo { min-height: 270px; position: relative; overflow: hidden; border: 1px solid #494237; border-radius: 5px; background: linear-gradient(0deg, rgba(10,10,9,.86), transparent 60%), linear-gradient(110deg, rgba(15,16,14,.25), rgba(16,14,11,.08)), url('/studio-reference.jpg') center/cover, #332c23; }
+.studio-room-photo { min-height: 270px; position: relative; overflow: hidden; border: 1px solid #494237; border-radius: 5px; background: linear-gradient(0deg, rgba(10,10,9,.88), rgba(18,17,15,.08) 72%), repeating-linear-gradient(90deg, #403a30 0 1px, #312c25 1px 78px), linear-gradient(135deg, #625746, #24231f 65%, #171715); }
 .studio-photo-caption { position: absolute; bottom: 19px; left: 21px; display: flex; flex-direction: column; gap: 6px; }
 .studio-photo-caption span { color: #d4c9b6; font: 9px var(--d-mono); letter-spacing: .13em; }
 .studio-photo-caption strong { color: #fff; font-size: 18px; font-weight: 500; }
